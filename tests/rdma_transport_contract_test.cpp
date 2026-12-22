@@ -2433,6 +2433,11 @@ namespace
             client_ = client;
         }
 
+        void set_response_delivery(std::function<void(const std::string&)> delivery)
+        {
+            response_delivery_ = std::move(delivery);
+        }
+
         int responses() const
         {
             return responses_;
@@ -2448,6 +2453,15 @@ namespace
         {
             last_response_frame_ = framed_response;
             ++responses_;
+            if (response_delivery_)
+            {
+                response_delivery_(framed_response);
+                if (error != nullptr)
+                {
+                    error->clear();
+                }
+                return true;
+            }
             if (client_ == nullptr)
             {
                 if (error != nullptr)
@@ -2467,6 +2481,7 @@ namespace
 
     private:
         InProcessConnection* client_ = nullptr;
+        std::function<void(const std::string&)> response_delivery_;
         std::string last_response_frame_;
         int responses_ = 0;
     };
@@ -4403,27 +4418,486 @@ namespace
 
 #endif
 
-    TEST(RdmaTransportContractTest, PushWritePostReturnsBeforeCompletionAwaitsT013)
+    // 可控存储替身：WriteChunk 阻塞到 ReleaseWrite，用于验证 durable ACK 时序。
+    class GatedChunkStore final : public storedemo::ChunkStore
     {
-        GTEST_SKIP() << "requires T013 asynchronous Push: posting the RDMA WRITE must return before the "
-                        "WRITE completion is processed, without assuming the completion runs after the call returns";
+    public:
+        storedemo::WriteChunkResponse WriteChunk(const storedemo::WriteChunkRequest& request) override
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            last_request_ = request;
+            ++write_calls_;
+            write_started_ = true;
+            cv_.notify_all();
+            cv_.wait(lock, [this] { return released_; });
+            return response_;
+        }
+
+        storedemo::ReadChunkResponse ReadChunk(const storedemo::ReadChunkRequest&) override
+        {
+            return {};
+        }
+
+        storedemo::DeleteChunkResponse DeleteChunk(const storedemo::DeleteChunkRequest&) override
+        {
+            return {};
+        }
+
+        storedemo::StatChunkResponse StatChunk(const storedemo::StatChunkRequest&) override
+        {
+            return {};
+        }
+
+        storedemo::ListChunksResponse ListChunks(const storedemo::ListChunksRequest&) override
+        {
+            return {};
+        }
+
+        void set_response(storedemo::WriteChunkResponse response)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            response_ = std::move(response);
+        }
+
+        void ReleaseWrite()
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                released_ = true;
+            }
+            cv_.notify_all();
+        }
+
+        bool WaitForWriteStarted(std::chrono::milliseconds timeout)
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            return cv_.wait_for(lock, timeout, [this] { return write_started_; });
+        }
+
+        std::size_t write_calls() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return write_calls_;
+        }
+
+        storedemo::WriteChunkRequest last_request() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return last_request_;
+        }
+
+    private:
+        mutable std::mutex mutex_;
+        std::condition_variable cv_;
+        storedemo::WriteChunkResponse response_;
+        storedemo::WriteChunkRequest last_request_;
+        std::size_t write_calls_ = 0;
+        bool write_started_ = false;
+        bool released_ = false;
+    };
+
+    // 记录每次 WriteChunk 请求，验证后一次写入不影响前一次已拷贝的数据。
+    class SequenceChunkStore final : public storedemo::ChunkStore
+    {
+    public:
+        storedemo::WriteChunkResponse WriteChunk(const storedemo::WriteChunkRequest& request) override
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            requests_.push_back(request);
+            return response_;
+        }
+
+        storedemo::ReadChunkResponse ReadChunk(const storedemo::ReadChunkRequest&) override
+        {
+            return {};
+        }
+
+        storedemo::DeleteChunkResponse DeleteChunk(const storedemo::DeleteChunkRequest&) override
+        {
+            return {};
+        }
+
+        storedemo::StatChunkResponse StatChunk(const storedemo::StatChunkRequest&) override
+        {
+            return {};
+        }
+
+        storedemo::ListChunksResponse ListChunks(const storedemo::ListChunksRequest&) override
+        {
+            return {};
+        }
+
+        void set_response(storedemo::WriteChunkResponse response)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            response_ = std::move(response);
+        }
+
+        std::vector<storedemo::WriteChunkRequest> requests() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return requests_;
+        }
+
+    private:
+        mutable std::mutex mutex_;
+        storedemo::WriteChunkResponse response_;
+        std::vector<storedemo::WriteChunkRequest> requests_;
+    };
+
+    raft::rdma::PushReadyRequest MakePushReadyRequest(const std::string& chunk_id,
+                                                      const std::string& payload,
+                                                      std::uint32_t slot_id,
+                                                      std::uint64_t connection_generation,
+                                                      std::uint64_t pool_generation,
+                                                      std::uint64_t slot_generation)
+    {
+        raft::rdma::PushReadyRequest request;
+        request.set_chunk_id(chunk_id);
+        request.set_offset(0);
+        request.set_length(payload.size());
+        *request.mutable_checksum() = MakePullChecksum(payload);
+        request.set_slot_id(slot_id);
+        request.set_connection_generation(connection_generation);
+        request.set_pool_generation(pool_generation);
+        request.set_slot_generation(slot_generation);
+        return request;
     }
 
-    TEST(RdmaTransportContractTest, PushWriteBufferLifetimeAwaitsT013)
+    void WriteSlotBytes(rdma::ClientSlotPool& pool, std::uint32_t slot_id, const std::string& payload)
     {
-        GTEST_SKIP() << "requires T013 and the T009 MR contract: the client WRITE buffer/MR must remain valid "
-                        "until the WRITE completion is processed";
+        void* target = const_cast<void*>(pool.slot_data(slot_id));
+        if (target != nullptr)
+        {
+            std::memcpy(target, payload.data(), payload.size());
+        }
     }
 
-    TEST(RdmaTransportContractTest, PushReadyIsPostedFromWriteCompletionOnSameRcQpAwaitsT013)
+    bool WaitForServerPendingRequests(rdma::RdmaServer& server,
+                                      std::size_t expected,
+                                      std::chrono::milliseconds timeout)
     {
-        GTEST_SKIP() << "requires T013: the WRITE completion callback must post READY as a SEND on the same "
-                        "RdmaConnection and RC QP used for the WRITE";
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            if (server.pending_request_count() == expected)
+            {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return server.pending_request_count() == expected;
     }
 
-    TEST(RdmaTransportContractTest, PushFailedWriteCompletionDoesNotPostReadyAwaitsT013)
+    struct PushServiceFixture
     {
-        GTEST_SKIP() << "requires T013: a failed WRITE completion must not post or cause a successful READY";
+        PushServiceFixture(FakeSlotMemoryProvider& provider,
+                           std::shared_ptr<storedemo::ChunkStore> store,
+                           storedemo::BoundedStorageExecutor* executor = nullptr,
+                           std::size_t slot_count = 2,
+                           std::size_t slot_capacity = 4096,
+                           std::uint64_t connection_generation = 3,
+                           std::uint64_t pool_generation = 4,
+                           const std::string& node_id = "storage-node-1")
+        {
+            std::string error;
+            pool = MakeSlotPool(provider,
+                                slot_count,
+                                slot_capacity,
+                                connection_generation,
+                                pool_generation,
+                                node_id,
+                                &error);
+            service = std::make_unique<storedemo::StorageRdmaService>(
+                std::move(store), nullptr, executor, pool.get());
+        }
+
+        std::unique_ptr<rdma::ClientSlotPool> pool;
+        std::unique_ptr<storedemo::StorageRdmaService> service;
+    };
+
+    // 客户端 Push 测试连接：捕获 WRITE 提交并可手动驱动 completion，READY 走真实 RPC 链路。
+    class PushWriteConnection final : public rdma::RdmaConnection
+    {
+    public:
+        PushWriteConnection() : rdma::RdmaConnection("in-process", "0")
+        {
+        }
+
+        void set_server(rdma::RdmaServer* server)
+        {
+            server_ = server;
+        }
+
+        void DeliverResponse(const std::string& frame)
+        {
+            OnRpcResponse(frame.data(), frame.size());
+        }
+
+        bool WaitForWriteSubmission(std::chrono::milliseconds timeout)
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            return cv_.wait_for(lock, timeout, [this] { return write_submissions_ > 0; });
+        }
+
+        void CompleteWrite(bool ok, std::string error = {})
+        {
+            rdma::RdmaWriteCompletion completion;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                completion = write_completion_;
+            }
+            if (completion)
+            {
+                completion(ok, std::move(error));
+            }
+        }
+
+        int write_submissions() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return write_submissions_;
+        }
+
+        rdma::RdmaWriteRequest last_write() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return last_write_;
+        }
+
+    protected:
+        bool SubmitFramedRequest(std::string framed_request, std::string* error) override
+        {
+            if (server_ == nullptr)
+            {
+                if (error != nullptr)
+                {
+                    *error = "no server bound";
+                }
+                return false;
+            }
+            server_->OnRpcRequest(framed_request.data(), framed_request.size());
+            if (error != nullptr)
+            {
+                error->clear();
+            }
+            return true;
+        }
+
+        bool SubmitWrite(const rdma::RdmaWriteRequest& request,
+                         rdma::RdmaWriteCompletion completion,
+                         std::string* error) override
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            last_write_ = request;
+            write_completion_ = std::move(completion);
+            ++write_submissions_;
+            cv_.notify_all();
+            if (error != nullptr)
+            {
+                error->clear();
+            }
+            return true;
+        }
+
+    private:
+        rdma::RdmaServer* server_ = nullptr;
+        mutable std::mutex mutex_;
+        std::condition_variable cv_;
+        rdma::RdmaWriteRequest last_write_;
+        rdma::RdmaWriteCompletion write_completion_;
+        int write_submissions_ = 0;
+    };
+
+    TEST(RdmaTransportContractTest, PushWritePostReturnsBeforeCompletion)
+    {
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+        PushServiceFixture fixture(provider, store);
+        const std::string payload = "push-post-async";
+        const std::string chunk_id = MakeValidPullChunkId();
+        store->set_response(MakeDurableWriteResponse(chunk_id));
+
+        std::string error;
+        rdma::RemoteSlotMap map;
+        ASSERT_TRUE(map.StorePool(MakeRemotePool(*fixture.pool), &error)) << error;
+        const std::optional<rdma::RemoteSlot> slot =
+            map.SelectFreeSlot("storage-node-1", payload.size(), &error);
+        ASSERT_TRUE(slot.has_value()) << error;
+
+        std::unique_ptr<rdma::RdmaMemoryRegion> source =
+            rdma::RdmaMemoryRegion::Allocate(payload.size(), &error);
+        ASSERT_NE(source, nullptr) << error;
+        std::memcpy(source->data(), payload.data(), payload.size());
+
+        raft::rdma::PushReadyRequest ready =
+            MakePushReadyRequest(chunk_id, payload, slot->slot_id, 3, 4, 4);
+
+        PushWriteConnection connection;
+        InProcessServer server(fixture.service.get());
+        server.set_response_delivery(
+            [&connection](const std::string& frame) { connection.DeliverResponse(frame); });
+        connection.set_server(&server);
+
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        WaitingClosure done;
+
+        ASSERT_TRUE(connection.PushChunk(*slot, *source, ready, &controller, &response, &done, &error)) << error;
+        ASSERT_TRUE(connection.WaitForWriteSubmission(kAsyncTimeout));
+
+        EXPECT_EQ(connection.write_submissions(), 1);
+        EXPECT_EQ(connection.pending_rpc_count(), 0u);
+        EXPECT_EQ(server.responses(), 0);
+        EXPECT_EQ(done.runs(), 0);
+        EXPECT_EQ(store->write_calls(), 0u);
+        EXPECT_EQ(connection.last_write().length, payload.size());
+        EXPECT_EQ(connection.last_write().remote_addr, slot->remote_addr);
+        EXPECT_EQ(connection.last_write().remote_rkey, slot->rkey);
+    }
+
+    TEST(RdmaTransportContractTest, PushWriteBufferLifetime)
+    {
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+        PushServiceFixture fixture(provider, store);
+        const std::string payload = "push-buffer-lifetime";
+        const std::string chunk_id = MakeValidPullChunkId();
+        store->set_response(MakeDurableWriteResponse(chunk_id));
+
+        std::string error;
+        rdma::RemoteSlotMap map;
+        ASSERT_TRUE(map.StorePool(MakeRemotePool(*fixture.pool), &error)) << error;
+        const std::optional<rdma::RemoteSlot> slot =
+            map.SelectFreeSlot("storage-node-1", payload.size(), &error);
+        ASSERT_TRUE(slot.has_value()) << error;
+
+        std::unique_ptr<rdma::RdmaMemoryRegion> source =
+            rdma::RdmaMemoryRegion::Allocate(payload.size(), &error);
+        ASSERT_NE(source, nullptr) << error;
+        std::memcpy(source->data(), payload.data(), payload.size());
+
+        raft::rdma::PushReadyRequest ready =
+            MakePushReadyRequest(chunk_id, payload, slot->slot_id, 3, 4, 4);
+
+        PushWriteConnection connection;
+        InProcessServer server(fixture.service.get());
+        server.set_response_delivery(
+            [&connection](const std::string& frame) { connection.DeliverResponse(frame); });
+        connection.set_server(&server);
+
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        WaitingClosure done;
+
+        ASSERT_TRUE(connection.PushChunk(*slot, *source, ready, &controller, &response, &done, &error)) << error;
+        ASSERT_TRUE(connection.WaitForWriteSubmission(kAsyncTimeout));
+        EXPECT_EQ(server.responses(), 0);
+
+        WriteSlotBytes(*fixture.pool, slot->slot_id, payload);
+        connection.CompleteWrite(true);
+
+        ASSERT_TRUE(done.WaitForRuns(1, kAsyncTimeout));
+        EXPECT_TRUE(response.durable());
+        ASSERT_EQ(store->write_calls(), 1u);
+        EXPECT_EQ(store->last_request().payload, payload);
+
+        EXPECT_NE(source->data(), nullptr);
+        EXPECT_EQ(source->size(), payload.size());
+        EXPECT_EQ(fixture.pool->Slot(slot->slot_id)->state, rdma::SlotState::kFree);
+    }
+
+    TEST(RdmaTransportContractTest, PushReadyIsPostedFromWriteCompletionOnSameRcQp)
+    {
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+        PushServiceFixture fixture(provider, store);
+        const std::string payload = "push-same-qp";
+        const std::string chunk_id = MakeValidPullChunkId();
+        store->set_response(MakeDurableWriteResponse(chunk_id));
+
+        std::string error;
+        rdma::RemoteSlotMap map;
+        ASSERT_TRUE(map.StorePool(MakeRemotePool(*fixture.pool), &error)) << error;
+        const std::optional<rdma::RemoteSlot> slot =
+            map.SelectFreeSlot("storage-node-1", payload.size(), &error);
+        ASSERT_TRUE(slot.has_value()) << error;
+
+        std::unique_ptr<rdma::RdmaMemoryRegion> source =
+            rdma::RdmaMemoryRegion::Allocate(payload.size(), &error);
+        ASSERT_NE(source, nullptr) << error;
+        std::memcpy(source->data(), payload.data(), payload.size());
+
+        raft::rdma::PushReadyRequest ready =
+            MakePushReadyRequest(chunk_id, payload, slot->slot_id, 3, 4, 4);
+
+        PushWriteConnection connection;
+        InProcessServer server(fixture.service.get());
+        server.set_response_delivery(
+            [&connection](const std::string& frame) { connection.DeliverResponse(frame); });
+        connection.set_server(&server);
+
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        WaitingClosure done;
+
+        ASSERT_TRUE(connection.PushChunk(*slot, *source, ready, &controller, &response, &done, &error)) << error;
+        ASSERT_TRUE(connection.WaitForWriteSubmission(kAsyncTimeout));
+        EXPECT_EQ(server.responses(), 0);
+
+        WriteSlotBytes(*fixture.pool, slot->slot_id, payload);
+        connection.CompleteWrite(true);
+
+        ASSERT_TRUE(done.WaitForRuns(1, kAsyncTimeout));
+        EXPECT_FALSE(controller.Failed());
+        EXPECT_EQ(connection.write_submissions(), 1);
+        EXPECT_EQ(server.responses(), 1);
+        EXPECT_TRUE(response.durable());
+    }
+
+    TEST(RdmaTransportContractTest, PushFailedWriteCompletionDoesNotPostReady)
+    {
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+        PushServiceFixture fixture(provider, store);
+        const std::string payload = "push-write-failure";
+        const std::string chunk_id = MakeValidPullChunkId();
+
+        std::string error;
+        rdma::RemoteSlotMap map;
+        ASSERT_TRUE(map.StorePool(MakeRemotePool(*fixture.pool), &error)) << error;
+        const std::optional<rdma::RemoteSlot> slot =
+            map.SelectFreeSlot("storage-node-1", payload.size(), &error);
+        ASSERT_TRUE(slot.has_value()) << error;
+
+        std::unique_ptr<rdma::RdmaMemoryRegion> source =
+            rdma::RdmaMemoryRegion::Allocate(payload.size(), &error);
+        ASSERT_NE(source, nullptr) << error;
+
+        raft::rdma::PushReadyRequest ready =
+            MakePushReadyRequest(chunk_id, payload, slot->slot_id, 3, 4, 4);
+
+        PushWriteConnection connection;
+        InProcessServer server(fixture.service.get());
+        server.set_response_delivery(
+            [&connection](const std::string& frame) { connection.DeliverResponse(frame); });
+        connection.set_server(&server);
+
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        WaitingClosure done;
+
+        ASSERT_TRUE(connection.PushChunk(*slot, *source, ready, &controller, &response, &done, &error)) << error;
+        ASSERT_TRUE(connection.WaitForWriteSubmission(kAsyncTimeout));
+
+        connection.CompleteWrite(false, "simulated write failure");
+
+        ASSERT_TRUE(done.WaitForRuns(1, kAsyncTimeout));
+        EXPECT_TRUE(controller.Failed());
+        EXPECT_EQ(controller.ErrorText(), "simulated write failure");
+        EXPECT_EQ(server.responses(), 0);
+        EXPECT_EQ(connection.pending_rpc_count(), 0u);
+        EXPECT_EQ(store->write_calls(), 0u);
     }
 
     TEST(RdmaTransportContractTest, PushReadyMessageCarriesSlotChunkAndGeneration)
@@ -4477,10 +4951,36 @@ namespace
         EXPECT_EQ(pool_b->Slot(0)->state, rdma::SlotState::kFree);
     }
 
-    TEST(RdmaTransportContractTest, PushSameSlotIdAcrossPoolsIsNotInterchangeableAwaitsT012T013)
+    TEST(RdmaTransportContractTest, PushSameSlotIdAcrossPoolsIsNotInterchangeable)
     {
-        GTEST_SKIP() << "requires T012/T013: identical slot_id values in two client pools must never be "
-                        "interchangeable across connections; server-side READY validation belongs to T013";
+        FakeSlotMemoryProvider provider_a;
+        FakeSlotMemoryProvider provider_b;
+        auto store_a = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+        auto store_b = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+
+        PushServiceFixture fixture_a(provider_a, store_a, nullptr, 2, 4096, 3, 4, "storage-node-a");
+        PushServiceFixture fixture_b(provider_b, store_b, nullptr, 2, 4096, 5, 6, "storage-node-b");
+
+        const std::string payload = "push-node-a-chunk";
+        const std::string chunk_id = MakeValidPullChunkId();
+        store_a->set_response(MakeDurableWriteResponse(chunk_id));
+
+        WriteSlotBytes(*fixture_a.pool, 0, payload);
+        raft::rdma::PushReadyRequest request = MakePushReadyRequest(chunk_id, payload, 0, 3, 4, 4);
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        CountingClosure done;
+
+        fixture_a.service->PushReady(&controller, &request, &response, &done);
+
+        EXPECT_EQ(done.runs.load(), 1);
+        EXPECT_TRUE(response.durable());
+        EXPECT_EQ(store_a->write_calls(), 1u);
+        EXPECT_EQ(store_b->write_calls(), 0u);
+
+        ASSERT_TRUE(fixture_b.pool->Slot(0).has_value());
+        EXPECT_EQ(fixture_b.pool->Slot(0)->state, rdma::SlotState::kFree);
+        EXPECT_NE(fixture_a.pool->Slot(0)->remote_addr, fixture_b.pool->Slot(0)->remote_addr);
     }
 
     TEST(RdmaTransportContractTest, PushPoolExhaustionDoesNotAffectOtherClient)
@@ -4701,71 +5201,433 @@ namespace
         EXPECT_TRUE(map.MarkReady("storage-node-1", selected->slot_id, 5, &error));
     }
 
-    TEST(RdmaTransportContractTest, PushReadyWithoutWriteIsRejectedAwaitsT013)
+    TEST(RdmaTransportContractTest, PushChunkRequiresWritingSlot)
     {
-        GTEST_SKIP() << "requires T013: READY without a corresponding completed WRITE must be rejected and must "
-                        "not persist data";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+        PushServiceFixture fixture(provider, store);
+        const std::string payload = "push-requires-writing";
+        const std::string chunk_id = MakeValidPullChunkId();
+
+        std::string error;
+        rdma::RemoteSlot free_slot;
+        const std::vector<rdma::RemoteSlot> slots = fixture.pool->Snapshot();
+        ASSERT_FALSE(slots.empty());
+        free_slot = slots.front();
+        EXPECT_EQ(free_slot.state, rdma::SlotState::kFree);
+
+        std::unique_ptr<rdma::RdmaMemoryRegion> source =
+            rdma::RdmaMemoryRegion::Allocate(payload.size(), &error);
+        ASSERT_NE(source, nullptr) << error;
+        std::memcpy(source->data(), payload.data(), payload.size());
+
+        raft::rdma::PushReadyRequest ready =
+            MakePushReadyRequest(chunk_id, payload, free_slot.slot_id, 3, 4, 4);
+
+        PushWriteConnection connection;
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        CountingClosure done;
+
+        EXPECT_FALSE(connection.PushChunk(free_slot, *source, ready, &controller, &response, &done, &error));
+        EXPECT_NE(error.find("WRITING"), std::string::npos);
+        EXPECT_EQ(connection.write_submissions(), 0);
+        EXPECT_EQ(done.runs.load(), 0);
     }
 
-    TEST(RdmaTransportContractTest, PushReadyForWrongSlotIsRejectedAwaitsT013)
+    TEST(RdmaTransportContractTest, PushReadyForWrongSlotIsRejected)
     {
-        GTEST_SKIP() << "requires T013: READY naming a slot outside the connection’s pool must be rejected";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+        PushServiceFixture fixture(provider, store);
+        const std::string payload = "push-wrong-slot";
+        const std::string chunk_id = MakeValidPullChunkId();
+
+        raft::rdma::PushReadyRequest request = MakePushReadyRequest(chunk_id, payload, 99, 3, 4, 4);
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        CountingClosure done;
+
+        fixture.service->PushReady(&controller, &request, &response, &done);
+
+        EXPECT_EQ(done.runs.load(), 1);
+        EXPECT_TRUE(controller.Failed());
+        EXPECT_NE(controller.ErrorText().find("slot"), std::string::npos);
+        EXPECT_FALSE(response.durable());
+        EXPECT_EQ(store->write_calls(), 0u);
     }
 
-    TEST(RdmaTransportContractTest, PushStaleGenerationReadyIsRejectedAwaitsT013)
+    TEST(RdmaTransportContractTest, PushStaleGenerationReadyIsRejected)
     {
-        GTEST_SKIP() << "requires T013: READY with a stale pool/slot generation must be rejected";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+        PushServiceFixture fixture(provider, store);
+        const std::string payload = "push-stale-generation";
+        const std::string chunk_id = MakeValidPullChunkId();
+
+        const auto reject = [&fixture, &store, &chunk_id, &payload](raft::rdma::PushReadyRequest request)
+        {
+            TestRpcController controller;
+            raft::rdma::PushReadyResponse response;
+            CountingClosure done;
+            fixture.service->PushReady(&controller, &request, &response, &done);
+            EXPECT_EQ(done.runs.load(), 1);
+            EXPECT_TRUE(controller.Failed());
+            EXPECT_FALSE(response.durable());
+        };
+
+        raft::rdma::PushReadyRequest stale_connection = MakePushReadyRequest(chunk_id, payload, 0, 2, 4, 4);
+        reject(stale_connection);
+
+        raft::rdma::PushReadyRequest stale_pool = MakePushReadyRequest(chunk_id, payload, 0, 3, 3, 4);
+        reject(stale_pool);
+
+        raft::rdma::PushReadyRequest stale_slot = MakePushReadyRequest(chunk_id, payload, 0, 3, 4, 3);
+        reject(stale_slot);
+
+        EXPECT_EQ(store->write_calls(), 0u);
     }
 
-    TEST(RdmaTransportContractTest, PushDuplicateReadyIsRejectedAwaitsT013)
+    TEST(RdmaTransportContractTest, PushDuplicateReadyIsRejected)
     {
-        GTEST_SKIP() << "requires T013: a second READY for the same slot/chunk must not publish or ACK twice";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<GatedChunkStore>();
+        const std::string payload = "push-duplicate-ready";
+        const std::string chunk_id = MakeValidPullChunkId();
+        store->set_response(MakeDurableWriteResponse(chunk_id));
+
+        storedemo::BoundedStorageExecutor executor({1, 8});
+        PushServiceFixture fixture(provider, store, &executor);
+        WriteSlotBytes(*fixture.pool, 0, payload);
+
+        raft::rdma::PushReadyRequest request = MakePushReadyRequest(chunk_id, payload, 0, 3, 4, 4);
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        WaitingClosure done;
+
+        fixture.service->PushReady(&controller, &request, &response, &done);
+        ASSERT_TRUE(store->WaitForWriteStarted(kAsyncTimeout));
+        EXPECT_EQ(store->write_calls(), 1u);
+
+        TestRpcController duplicate_controller;
+        raft::rdma::PushReadyResponse duplicate_response;
+        CountingClosure duplicate_done;
+        fixture.service->PushReady(&duplicate_controller, &request, &duplicate_response, &duplicate_done);
+
+        EXPECT_EQ(duplicate_done.runs.load(), 1);
+        EXPECT_TRUE(duplicate_controller.Failed());
+        EXPECT_NE(duplicate_controller.ErrorText().find("busy"), std::string::npos);
+        EXPECT_EQ(store->write_calls(), 1u);
+        EXPECT_EQ(fixture.pool->Slot(0)->state, rdma::SlotState::kFlushing);
+
+        store->ReleaseWrite();
+        ASSERT_TRUE(done.WaitForRuns(1, kAsyncTimeout));
+        EXPECT_TRUE(response.durable());
+        EXPECT_EQ(fixture.pool->Slot(0)->state, rdma::SlotState::kFree);
+        EXPECT_TRUE(executor.Shutdown().stopped);
     }
 
-    TEST(RdmaTransportContractTest, PushReadyExceedingSlotCapacityIsRejectedAwaitsT013)
+    TEST(RdmaTransportContractTest, PushReadyExceedingSlotCapacityIsRejected)
     {
-        GTEST_SKIP() << "requires T013: READY with length greater than the slot capacity must be rejected";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+        PushServiceFixture fixture(provider, store, nullptr, 2, 64);
+        const std::string chunk_id = MakeValidPullChunkId();
+        const std::string oversized(128, 'x');
+
+        raft::rdma::PushReadyRequest request = MakePushReadyRequest(chunk_id, oversized, 0, 3, 4, 4);
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        CountingClosure done;
+
+        fixture.service->PushReady(&controller, &request, &response, &done);
+
+        EXPECT_EQ(done.runs.load(), 1);
+        EXPECT_TRUE(controller.Failed());
+        EXPECT_NE(controller.ErrorText().find("capacity"), std::string::npos);
+        EXPECT_FALSE(response.durable());
+        EXPECT_EQ(store->write_calls(), 0u);
+
+        std::string error;
+        rdma::RemoteSlotMap map;
+        ASSERT_TRUE(map.StorePool(MakeRemotePool(*fixture.pool), &error)) << error;
+        const std::optional<rdma::RemoteSlot> slot = map.SelectFreeSlot("storage-node-1", 64, &error);
+        ASSERT_TRUE(slot.has_value()) << error;
+
+        std::unique_ptr<rdma::RdmaMemoryRegion> source =
+            rdma::RdmaMemoryRegion::Allocate(oversized.size(), &error);
+        ASSERT_NE(source, nullptr) << error;
+
+        raft::rdma::PushReadyRequest oversized_ready =
+            MakePushReadyRequest(chunk_id, oversized, slot->slot_id, 3, 4, 4);
+
+        PushWriteConnection connection;
+        TestRpcController client_controller;
+        raft::rdma::PushReadyResponse client_response;
+        CountingClosure client_done;
+
+        EXPECT_FALSE(connection.PushChunk(*slot,
+                                          *source,
+                                          oversized_ready,
+                                          &client_controller,
+                                          &client_response,
+                                          &client_done,
+                                          &error));
+        EXPECT_NE(error.find("capacity"), std::string::npos);
+        EXPECT_EQ(connection.write_submissions(), 0);
+        EXPECT_EQ(client_done.runs.load(), 0);
     }
 
-    TEST(RdmaTransportContractTest, PushNoDurableAckBeforeStoreWriteAwaitsT013)
+    TEST(RdmaTransportContractTest, PushNoDurableAckBeforeStoreWriteCompletes)
     {
-        GTEST_SKIP() << "requires T013: WRITE completion and READY must not produce a durable ACK before "
-                        "ChunkStore::WriteChunk() runs";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<GatedChunkStore>();
+        const std::string payload = "push-no-early-ack";
+        const std::string chunk_id = MakeValidPullChunkId();
+        store->set_response(MakeDurableWriteResponse(chunk_id));
+
+        storedemo::BoundedStorageExecutor executor({1, 8});
+        PushServiceFixture fixture(provider, store, &executor);
+        WriteSlotBytes(*fixture.pool, 0, payload);
+
+        raft::rdma::PushReadyRequest request = MakePushReadyRequest(chunk_id, payload, 0, 3, 4, 4);
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        WaitingClosure done;
+
+        fixture.service->PushReady(&controller, &request, &response, &done);
+
+        EXPECT_EQ(done.runs(), 0);
+        EXPECT_FALSE(response.durable());
+        ASSERT_TRUE(store->WaitForWriteStarted(kAsyncTimeout));
+        EXPECT_EQ(done.runs(), 0);
+        EXPECT_FALSE(response.durable());
+        EXPECT_EQ(fixture.pool->Slot(0)->state, rdma::SlotState::kFlushing);
+
+        store->ReleaseWrite();
+
+        ASSERT_TRUE(done.WaitForRuns(1, kAsyncTimeout));
+        EXPECT_TRUE(response.durable());
+        EXPECT_FALSE(controller.Failed());
+        EXPECT_EQ(fixture.pool->Slot(0)->state, rdma::SlotState::kFree);
+        EXPECT_TRUE(executor.Shutdown().stopped);
     }
 
-    TEST(RdmaTransportContractTest, PushStoreFailureReturnsFailureNotDurableAckAwaitsT013)
+    TEST(RdmaTransportContractTest, PushStoreFailureReturnsFailureNotDurableAck)
     {
-        GTEST_SKIP() << "requires T013: a failed ChunkStore::WriteChunk() must return failure without durable ACK";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+        PushServiceFixture fixture(provider, store);
+        const std::string payload = "push-store-failure";
+        const std::string chunk_id = MakeValidPullChunkId();
+
+        storedemo::WriteChunkResponse failure;
+        failure.status = storedemo::StorageNodeStatusCode::kIoError;
+        failure.error_detail = "push disk full";
+        failure.durable = false;
+        store->set_response(failure);
+
+        WriteSlotBytes(*fixture.pool, 0, payload);
+        raft::rdma::PushReadyRequest request = MakePushReadyRequest(chunk_id, payload, 0, 3, 4, 4);
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        CountingClosure done;
+
+        fixture.service->PushReady(&controller, &request, &response, &done);
+
+        EXPECT_EQ(done.runs.load(), 1);
+        EXPECT_TRUE(controller.Failed());
+        EXPECT_EQ(controller.ErrorText(), "push disk full");
+        EXPECT_FALSE(response.ok());
+        EXPECT_FALSE(response.durable());
+        EXPECT_TRUE(response.slot_reusable());
+        EXPECT_EQ(fixture.pool->Slot(0)->state, rdma::SlotState::kFree);
     }
 
-    TEST(RdmaTransportContractTest, PushDurableAckOnlyAfterWriteChunkSuccessAwaitsT013)
+    TEST(RdmaTransportContractTest, PushDurableAckOnlyAfterWriteChunkSuccess)
     {
-        GTEST_SKIP() << "requires T013: durable success may be emitted only after ChunkStore::WriteChunk() "
-                        "reports durable success";
+        FakeSlotMemoryProvider provider;
+        auto order = std::make_shared<std::vector<std::string>>();
+        auto store = std::make_shared<RecordingChunkStore>(order);
+        PushServiceFixture fixture(provider, store);
+        const std::string payload = "push-durable-order";
+        const std::string chunk_id = MakeValidPullChunkId();
+        store->set_response(MakeDurableWriteResponse(chunk_id));
+
+        WriteSlotBytes(*fixture.pool, 0, payload);
+        raft::rdma::PushReadyRequest request = MakePushReadyRequest(chunk_id, payload, 0, 3, 4, 4);
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        OrderingClosure done(order);
+
+        fixture.service->PushReady(&controller, &request, &response, &done);
+
+        EXPECT_EQ(done.runs(), 1);
+        EXPECT_FALSE(controller.Failed());
+        EXPECT_TRUE(response.ok());
+        EXPECT_TRUE(response.durable());
+        EXPECT_TRUE(response.slot_reusable());
+        ASSERT_EQ(order->size(), 2u);
+        EXPECT_EQ((*order)[0], "store");
+        EXPECT_EQ((*order)[1], "ack");
     }
 
-    TEST(RdmaTransportContractTest, PushChecksumMismatchAndConflictDoNotPublishAwaitsT013)
+    TEST(RdmaTransportContractTest, PushChecksumMismatchAndConflictDoNotPublish)
     {
-        GTEST_SKIP() << "requires T013: checksum mismatch and identity conflict must not be published, while "
-                        "compatible duplicates follow the existing WriteChunk idempotent semantics";
+        const auto expect_rejected = [](storedemo::StorageNodeStatusCode status, const std::string& detail)
+        {
+            FakeSlotMemoryProvider provider;
+            auto store = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+            PushServiceFixture fixture(provider, store);
+            const std::string payload = "push-reject";
+            const std::string chunk_id = MakeValidPullChunkId();
+
+            storedemo::WriteChunkResponse failure;
+            failure.status = status;
+            failure.error_detail = detail;
+            failure.durable = false;
+            store->set_response(failure);
+
+            WriteSlotBytes(*fixture.pool, 0, payload);
+            raft::rdma::PushReadyRequest request = MakePushReadyRequest(chunk_id, payload, 0, 3, 4, 4);
+            TestRpcController controller;
+            raft::rdma::PushReadyResponse response;
+            CountingClosure done;
+
+            fixture.service->PushReady(&controller, &request, &response, &done);
+
+            EXPECT_EQ(done.runs.load(), 1);
+            EXPECT_TRUE(controller.Failed());
+            EXPECT_FALSE(response.ok());
+            EXPECT_FALSE(response.durable());
+            EXPECT_EQ(fixture.pool->Slot(0)->state, rdma::SlotState::kFree);
+        };
+
+        expect_rejected(storedemo::StorageNodeStatusCode::kChecksumMismatch, "chunk checksum mismatch");
+        expect_rejected(storedemo::StorageNodeStatusCode::kConflict, "chunk identity conflict");
     }
 
-    TEST(RdmaTransportContractTest, PushSlotReuseOnlyAfterDurableAckAwaitsT012T013)
+    TEST(RdmaTransportContractTest, PushSlotReuseOnlyAfterDurableAck)
     {
-        GTEST_SKIP() << "requires T012/T013: a slot may return to FREE and be reused only after the durable "
-                        "result and safe completion of DMA and store use";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<GatedChunkStore>();
+        const std::string first_payload = "push-first-chunk";
+        const std::string second_payload = "push-second-chunk";
+        const std::string chunk_id = MakeValidPullChunkId();
+        store->set_response(MakeDurableWriteResponse(chunk_id));
+
+        storedemo::BoundedStorageExecutor executor({1, 8});
+        PushServiceFixture fixture(provider, store, &executor);
+        WriteSlotBytes(*fixture.pool, 0, first_payload);
+
+        raft::rdma::PushReadyRequest first_request =
+            MakePushReadyRequest(chunk_id, first_payload, 0, 3, 4, 4);
+        TestRpcController first_controller;
+        raft::rdma::PushReadyResponse first_response;
+        WaitingClosure first_done;
+
+        fixture.service->PushReady(&first_controller, &first_request, &first_response, &first_done);
+        ASSERT_TRUE(store->WaitForWriteStarted(kAsyncTimeout));
+
+        std::string error;
+        EXPECT_FALSE(fixture.pool->MarkReady(0, 4, &error));
+        EXPECT_EQ(fixture.pool->Slot(0)->state, rdma::SlotState::kFlushing);
+
+        store->ReleaseWrite();
+        ASSERT_TRUE(first_done.WaitForRuns(1, kAsyncTimeout));
+        EXPECT_TRUE(first_response.durable());
+        EXPECT_TRUE(first_response.slot_reusable());
+        EXPECT_EQ(fixture.pool->Slot(0)->state, rdma::SlotState::kFree);
+
+        WriteSlotBytes(*fixture.pool, 0, second_payload);
+        raft::rdma::PushReadyRequest second_request =
+            MakePushReadyRequest(chunk_id, second_payload, 0, 3, 4, 4);
+        TestRpcController second_controller;
+        raft::rdma::PushReadyResponse second_response;
+        WaitingClosure second_done;
+
+        fixture.service->PushReady(&second_controller, &second_request, &second_response, &second_done);
+
+        ASSERT_TRUE(second_done.WaitForRuns(1, kAsyncTimeout));
+        EXPECT_TRUE(second_response.durable());
+        EXPECT_EQ(fixture.pool->Slot(0)->state, rdma::SlotState::kFree);
+        EXPECT_TRUE(executor.Shutdown().stopped);
     }
 
-    TEST(RdmaTransportContractTest, PushSlotReuseRequiresSafeDmaAndStoreCompletionAwaitsT013)
+    TEST(RdmaTransportContractTest, PushSlotReuseRequiresSafeDmaAndStoreCompletion)
     {
-        GTEST_SKIP() << "requires T013: an error path must still wait for DMA and store usage to end before "
-                        "declaring the slot reusable";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<GatedChunkStore>();
+        const std::string payload = "push-safe-reuse";
+        const std::string chunk_id = MakeValidPullChunkId();
+
+        storedemo::WriteChunkResponse failure;
+        failure.status = storedemo::StorageNodeStatusCode::kIoError;
+        failure.error_detail = "transient io error";
+        failure.durable = false;
+        store->set_response(failure);
+
+        storedemo::BoundedStorageExecutor executor({1, 8});
+        PushServiceFixture fixture(provider, store, &executor);
+        WriteSlotBytes(*fixture.pool, 0, payload);
+
+        raft::rdma::PushReadyRequest request = MakePushReadyRequest(chunk_id, payload, 0, 3, 4, 4);
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        WaitingClosure done;
+
+        fixture.service->PushReady(&controller, &request, &response, &done);
+        ASSERT_TRUE(store->WaitForWriteStarted(kAsyncTimeout));
+
+        EXPECT_EQ(fixture.pool->Slot(0)->state, rdma::SlotState::kFlushing);
+        EXPECT_EQ(done.runs(), 0);
+
+        store->ReleaseWrite();
+        ASSERT_TRUE(done.WaitForRuns(1, kAsyncTimeout));
+
+        EXPECT_TRUE(controller.Failed());
+        EXPECT_FALSE(response.durable());
+        EXPECT_TRUE(response.slot_reusable());
+        EXPECT_EQ(fixture.pool->Slot(0)->state, rdma::SlotState::kFree);
+        EXPECT_TRUE(executor.Shutdown().stopped);
     }
 
-    TEST(RdmaTransportContractTest, PushSecondWriteDoesNotCorruptFirstChunkAwaitsT012T013)
+    TEST(RdmaTransportContractTest, PushSecondWriteDoesNotCorruptFirstChunk)
     {
-        GTEST_SKIP() << "requires T012/T013: a second WRITE reusing a slot must not corrupt the first chunk "
-                        "already persisted and ACKed";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<SequenceChunkStore>();
+        PushServiceFixture fixture(provider, store);
+        const std::string first_payload = "first-chunk-bytes";
+        const std::string second_payload = "second-chunk-bytes";
+        const std::string chunk_id = MakeValidPullChunkId();
+        store->set_response(MakeDurableWriteResponse(chunk_id));
+
+        WriteSlotBytes(*fixture.pool, 0, first_payload);
+        raft::rdma::PushReadyRequest first_request =
+            MakePushReadyRequest(chunk_id, first_payload, 0, 3, 4, 4);
+        TestRpcController first_controller;
+        raft::rdma::PushReadyResponse first_response;
+        CountingClosure first_done;
+
+        fixture.service->PushReady(&first_controller, &first_request, &first_response, &first_done);
+        EXPECT_EQ(first_done.runs.load(), 1);
+        EXPECT_TRUE(first_response.durable());
+
+        WriteSlotBytes(*fixture.pool, 0, second_payload);
+        raft::rdma::PushReadyRequest second_request =
+            MakePushReadyRequest(chunk_id, second_payload, 0, 3, 4, 4);
+        TestRpcController second_controller;
+        raft::rdma::PushReadyResponse second_response;
+        CountingClosure second_done;
+
+        fixture.service->PushReady(&second_controller, &second_request, &second_response, &second_done);
+        EXPECT_EQ(second_done.runs.load(), 1);
+        EXPECT_TRUE(second_response.durable());
+
+        const std::vector<storedemo::WriteChunkRequest> requests = store->requests();
+        ASSERT_EQ(requests.size(), 2u);
+        EXPECT_EQ(requests[0].payload, first_payload);
+        EXPECT_EQ(requests[1].payload, second_payload);
     }
 
     TEST(RdmaTransportContractTest, PushRejectsWhenNoFreeSlotBeforeWriteAwaitsT012T013)
@@ -4798,22 +5660,127 @@ namespace
                         "remote_state_uncertain, not rejected_before_transfer";
     }
 
-    TEST(RdmaTransportContractTest, PushAsyncContextOutlivesWriteReadyAndStorePhasesAwaitsT013)
+    TEST(RdmaTransportContractTest, PushAsyncContextOutlivesWriteReadyAndStorePhases)
     {
-        GTEST_SKIP() << "requires T013: WRITE, READY, and store contexts must remain valid across their "
-                        "asynchronous phases and be released only after the RPC completes";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<GatedChunkStore>();
+        const std::string payload = "push-async-context";
+        const std::string chunk_id = MakeValidPullChunkId();
+        store->set_response(MakeDurableWriteResponse(chunk_id));
+
+        storedemo::BoundedStorageExecutor executor({1, 8});
+        PushServiceFixture fixture(provider, store, &executor);
+        WriteSlotBytes(*fixture.pool, 0, payload);
+
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        WaitingClosure done;
+
+        InProcessServer server(fixture.service.get());
+        InProcessConnection connection;
+        connection.set_server(&server);
+        server.set_client(&connection);
+        raft::rdma::RdmaControlService::Stub stub(&connection);
+
+        raft::rdma::PushReadyRequest request = MakePushReadyRequest(chunk_id, payload, 0, 3, 4, 4);
+
+        stub.PushReady(&controller, &request, &response, &done);
+        ASSERT_TRUE(store->WaitForWriteStarted(kAsyncTimeout));
+
+        server.OnTransportFailure("connection lost during push");
+
+        store->ReleaseWrite();
+
+        EXPECT_EQ(store->write_calls(), 1u);
+        EXPECT_EQ(server.responses(), 0);
+        ASSERT_TRUE(WaitForServerPendingRequests(server, 0, kAsyncTimeout));
+        EXPECT_EQ(done.runs(), 0);
+
+        connection.Close();
+
+        ASSERT_TRUE(done.WaitForRuns(1, kAsyncTimeout));
+        EXPECT_TRUE(controller.Failed());
+        EXPECT_EQ(connection.pending_rpc_count(), 0u);
+        EXPECT_TRUE(executor.Shutdown().stopped);
     }
 
-    TEST(RdmaTransportContractTest, PushCloseDuringReadyDoesNotDoubleCompleteAwaitsT013)
+    TEST(RdmaTransportContractTest, PushCloseDuringReadyDoesNotDoubleComplete)
     {
-        GTEST_SKIP() << "requires T013: connection close racing with READY/store completion must not run the "
-                        "completion closure twice";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<GatedChunkStore>();
+        const std::string payload = "push-close-race";
+        const std::string chunk_id = MakeValidPullChunkId();
+        store->set_response(MakeDurableWriteResponse(chunk_id));
+
+        storedemo::BoundedStorageExecutor executor({1, 8});
+        PushServiceFixture fixture(provider, store, &executor);
+        WriteSlotBytes(*fixture.pool, 0, payload);
+
+        InProcessServer server(fixture.service.get());
+        InProcessConnection connection;
+        connection.set_server(&server);
+        server.set_client(&connection);
+        raft::rdma::RdmaControlService::Stub stub(&connection);
+
+        raft::rdma::PushReadyRequest request = MakePushReadyRequest(chunk_id, payload, 0, 3, 4, 4);
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        WaitingClosure done;
+
+        stub.PushReady(&controller, &request, &response, &done);
+        ASSERT_TRUE(store->WaitForWriteStarted(kAsyncTimeout));
+
+        server.OnTransportFailure("push close race");
+
+        std::atomic<bool> stop_returned{false};
+        std::thread stopper([&server, &stop_returned]
+                            {
+                                server.Stop();
+                                stop_returned.store(true);
+                            });
+
+        connection.Close();
+        EXPECT_EQ(done.runs(), 1);
+        EXPECT_TRUE(controller.Failed());
+
+        store->ReleaseWrite();
+        stopper.join();
+
+        EXPECT_TRUE(stop_returned.load());
+        EXPECT_EQ(done.runs(), 1);
+        EXPECT_EQ(store->write_calls(), 1u);
+        EXPECT_EQ(server.responses(), 0);
+        EXPECT_EQ(server.pending_request_count(), 0u);
+        EXPECT_EQ(connection.pending_rpc_count(), 0u);
+        EXPECT_TRUE(executor.Shutdown().stopped);
     }
 
-    TEST(RdmaTransportContractTest, PushDisconnectInvalidatesSlotsWithoutReuseAwaitsT013)
+    TEST(RdmaTransportContractTest, PushDisconnectInvalidatesSlotsWithoutReuse)
     {
-        GTEST_SKIP() << "requires T013: after disconnect the store must not treat invalidated slots as safely "
-                        "reusable without reconciliation";
+        FakeSlotMemoryProvider provider;
+        auto store = std::make_shared<RecordingChunkStore>(std::make_shared<std::vector<std::string>>());
+        PushServiceFixture fixture(provider, store);
+        const std::string payload = "push-invalidated";
+        const std::string chunk_id = MakeValidPullChunkId();
+
+        fixture.pool->Invalidate();
+        EXPECT_FALSE(fixture.pool->valid());
+
+        WriteSlotBytes(*fixture.pool, 0, payload);
+        raft::rdma::PushReadyRequest request = MakePushReadyRequest(chunk_id, payload, 0, 3, 4, 4);
+        TestRpcController controller;
+        raft::rdma::PushReadyResponse response;
+        CountingClosure done;
+
+        fixture.service->PushReady(&controller, &request, &response, &done);
+
+        EXPECT_EQ(done.runs.load(), 1);
+        EXPECT_TRUE(controller.Failed());
+        EXPECT_NE(controller.ErrorText().find("invalidated"), std::string::npos);
+        EXPECT_FALSE(response.durable());
+        EXPECT_FALSE(response.slot_reusable());
+        EXPECT_EQ(store->write_calls(), 0u);
+        EXPECT_TRUE(fixture.pool->Snapshot().empty());
     }
 
 #endif

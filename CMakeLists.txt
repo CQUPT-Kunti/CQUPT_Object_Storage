@@ -490,6 +490,17 @@ raft_add_optional_app_target(storage_node_app
   storage_node_proto
 )
 
+if(CQUPT_RDMA AND TARGET storage_node_app)
+  target_sources(storage_node_app
+    PRIVATE
+      modules/store/node/storage_rdma_service.cpp
+  )
+  target_link_libraries(storage_node_app
+    PRIVATE
+      rdma_core
+  )
+endif()
+
 raft_add_optional_app_target(storage_client
   apps/storage_client.cpp
   view_proto

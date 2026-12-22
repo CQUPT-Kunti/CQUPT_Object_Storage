@@ -5,6 +5,11 @@
 #include "store/node/storage_node_service.h"
 #include "view/view_client.h"
 
+#if defined(CQUPT_RDMA_ENABLED) && CQUPT_RDMA_ENABLED
+#include "rdma/rdma_server.h"
+#include "store/node/storage_rdma_service.h"
+#endif
+
 #include <grpcpp/grpcpp.h>
 
 #include <atomic>
@@ -1003,6 +1008,24 @@ namespace
             return static_cast<int>(ExitCode::kStartupError);
         }
 
+#if defined(CQUPT_RDMA_ENABLED) && CQUPT_RDMA_ENABLED
+        // RDMA Fast Path 与 gRPC 并存；当前 T005 传输未实现，Start 会明确返回失败而不影响 gRPC 路径。
+        std::unique_ptr<storedemo::StorageRdmaService> storage_rdma_service;
+        std::unique_ptr<rdma::RdmaServer> rdma_server;
+        {
+            storage_rdma_service = std::make_unique<storedemo::StorageRdmaService>(
+                chunk_store, nullptr, nullptr, nullptr);
+            rdma_server = std::make_unique<rdma::RdmaServer>(storage_rdma_service.get());
+
+            std::string rdma_error;
+            if (!rdma_server->Start("", "0", &rdma_error))
+            {
+                std::cerr << "storage_node_app RDMA fast path unavailable: "
+                          << rdma_error << '\n';
+            }
+        }
+#endif
+
         std::size_t active_view_index = 0;
         // 注册和 heartbeat 只上报 StorageNode 的 data-plane 观测事实；
         // 不授予 ViewNode 对 object visibility、placement 或 metadata authority。
@@ -1011,6 +1034,12 @@ namespace
                                      registry,
                                      &active_view_index))
         {
+#if defined(CQUPT_RDMA_ENABLED) && CQUPT_RDMA_ENABLED
+            if (rdma_server != nullptr)
+            {
+                rdma_server->Stop();
+            }
+#endif
             server->Shutdown();
             return static_cast<int>(ExitCode::kStartupError);
         }
@@ -1090,6 +1119,12 @@ namespace
         }
 
         heartbeat_thread.join();
+#if defined(CQUPT_RDMA_ENABLED) && CQUPT_RDMA_ENABLED
+        if (rdma_server != nullptr)
+        {
+            rdma_server->Stop();
+        }
+#endif
         server->Shutdown();
         wait_thread.join();
         return static_cast<int>(ExitCode::kOk);

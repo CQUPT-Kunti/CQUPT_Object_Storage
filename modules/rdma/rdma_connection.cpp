@@ -10,6 +10,7 @@
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/message.h>
 
+#include "rdma.pb.h"
 #include "rdma/rdma_transport.h"
 
 namespace rdma
@@ -160,6 +161,96 @@ namespace rdma
                 FailPendingRpc(*failed, error.empty() ? "RdmaConnection: request submission failed" : error);
             }
         }
+    }
+
+    bool RdmaConnection::PushChunk(const RemoteSlot& slot,
+                                   RdmaMemoryRegion& source,
+                                   const raft::rdma::PushReadyRequest& ready_request,
+                                   google::protobuf::RpcController* controller,
+                                   raft::rdma::PushReadyResponse* response,
+                                   google::protobuf::Closure* done,
+                                   std::string* error)
+    {
+        if (controller == nullptr || response == nullptr || done == nullptr)
+        {
+            if (error != nullptr)
+            {
+                *error = "PushChunk requires controller, response, and done";
+            }
+            return false;
+        }
+
+        if (slot.state != SlotState::kWriting)
+        {
+            if (error != nullptr)
+            {
+                *error = "PushChunk requires a slot in the WRITING state";
+            }
+            return false;
+        }
+
+        if (ready_request.length() == 0 || ready_request.length() > slot.capacity ||
+            ready_request.length() > source.size() || source.data() == nullptr)
+        {
+            if (error != nullptr)
+            {
+                *error = "PushChunk length exceeds the local buffer or slot capacity";
+            }
+            return false;
+        }
+
+        RdmaWriteRequest write_request;
+        write_request.local_addr = reinterpret_cast<std::uint64_t>(source.data());
+        write_request.local_lkey = source.lkey();
+        write_request.remote_addr = slot.remote_addr;
+        write_request.remote_rkey = slot.rkey;
+        write_request.length = static_cast<std::size_t>(ready_request.length());
+
+        const bool submitted = SubmitWrite(
+            write_request,
+            [this, controller, response, done, ready_request](bool ok, std::string write_error)
+            {
+                if (!ok)
+                {
+                    controller->SetFailed(write_error.empty() ? "RDMA WRITE failed" : write_error);
+                    done->Run();
+                    return;
+                }
+
+                raft::rdma::PushReadyRequest pending_ready = ready_request;
+                const google::protobuf::MethodDescriptor* method =
+                    raft::rdma::RdmaControlService::descriptor()->FindMethodByName("PushReady");
+                CallMethod(method, controller, &pending_ready, response, done);
+            },
+            error);
+
+        if (!submitted)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    bool RdmaConnection::SubmitWrite(const RdmaWriteRequest& request,
+                                     RdmaWriteCompletion completion,
+                                     std::string* error)
+    {
+        (void)request;
+        (void)completion;
+
+        const RdmaBackendInfo info = QueryRdmaBackendInfo();
+        if (error != nullptr)
+        {
+            if (!info.available)
+            {
+                *error = "RDMA transport is unavailable: " + info.detail;
+            }
+            else
+            {
+                *error = "RDMA WRITE posting is not implemented yet (T005 transport interface pending)";
+            }
+        }
+        return false;
     }
 
     void RdmaConnection::Close()

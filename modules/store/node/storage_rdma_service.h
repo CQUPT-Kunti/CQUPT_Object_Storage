@@ -9,6 +9,7 @@
 
 #include "rdma.pb.h"
 #include "rdma/rdma_memory_region.h"
+#include "rdma/rdma_slot_pool.h"
 #include "store/chunk/chunk_store.h"
 
 namespace storedemo
@@ -37,14 +38,16 @@ namespace storedemo
                                 std::string* error) = 0;
     };
 
-    // StorageNode 侧 Pull RPC 适配器：RDMA READ 取数据，持久化走现有 ChunkStore。
+    // StorageNode 侧 RDMA 适配器：Pull 用 RDMA READ、Push 用 RDMA WRITE Slot，持久化统一走 ChunkStore。
     class StorageRdmaService final : public raft::rdma::RdmaControlService
     {
     public:
-        // chunk_store 提供持久化语义；read_backend 执行 READ；store_executor 可选，用于把 store 阶段移出 CQ 线程。
+        // chunk_store 提供持久化语义；read_backend 执行 Pull READ；store_executor 可选；
+        // slot_pool 是该连接专属 Push SlotPool（服务端权威）。
         StorageRdmaService(std::shared_ptr<ChunkStore> chunk_store,
                            StorageRdmaReadBackend* read_backend,
-                           BoundedStorageExecutor* store_executor = nullptr);
+                           BoundedStorageExecutor* store_executor = nullptr,
+                           rdma::ClientSlotPool* slot_pool = nullptr);
 
         // Pull RPC 入口：校验后提交异步 READ 并立即返回，后续由 READ 完成回调驱动。
         void Pull(google::protobuf::RpcController* controller,
@@ -52,8 +55,15 @@ namespace storedemo
                   raft::rdma::PullResponse* response,
                   google::protobuf::Closure* done) override;
 
+        // Push READY 入口：校验 Slot/Generation 后持久化，只有 WriteChunk 成功才返回 durable ACK。
+        void PushReady(google::protobuf::RpcController* controller,
+                       const raft::rdma::PushReadyRequest* request,
+                       raft::rdma::PushReadyResponse* response,
+                       google::protobuf::Closure* done) override;
+
     private:
         struct PullContext;
+        struct PushContext;
 
         // READ 完成回调：恰好一次地分流到失败收尾或 store 阶段。
         void OnReadComplete(std::shared_ptr<PullContext> context, bool ok, std::string error);
@@ -62,8 +72,16 @@ namespace storedemo
         // 统一失败收尾：SetFailed、响应置失败、释放 MR、执行 done。
         void FailContext(const std::shared_ptr<PullContext>& context, const std::string& error);
 
+        // Push store 阶段：拷贝 Slot 数据、调用 WriteChunk、释放 Slot、填响应并执行 done。
+        void RunPushStorePhase(const std::shared_ptr<PushContext>& context);
+        // Push 失败收尾；release_slot 表示是否从 FLUSHING 恢复 FREE。
+        void FailPushContext(const std::shared_ptr<PushContext>& context,
+                             const std::string& error,
+                             bool release_slot);
+
         std::shared_ptr<ChunkStore> chunk_store_;
         StorageRdmaReadBackend* read_backend_ = nullptr;
         BoundedStorageExecutor* store_executor_ = nullptr;
+        rdma::ClientSlotPool* slot_pool_ = nullptr;
     };
 }

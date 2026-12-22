@@ -127,12 +127,28 @@ namespace storedemo
     };
 
     // 组装 store、READ 后端与可选执行器。
+    // 跨异步阶段存活的一次 Push READY 上下文。
+    struct StorageRdmaService::PushContext
+    {
+        google::protobuf::RpcController* controller = nullptr;
+        raft::rdma::PushReadyResponse* response = nullptr;
+        google::protobuf::Closure* done = nullptr;
+        raft::rdma::PushReadyRequest request;
+        ChunkIdentity identity;
+        std::uint32_t slot_id = 0;
+        std::uint64_t slot_generation = 0;
+        std::atomic<bool> finished{false};
+    };
+
+    // 组装 store、READ 后端、可选执行器与该连接专属 SlotPool。
     StorageRdmaService::StorageRdmaService(std::shared_ptr<ChunkStore> chunk_store,
                                            StorageRdmaReadBackend* read_backend,
-                                           BoundedStorageExecutor* store_executor)
+                                           BoundedStorageExecutor* store_executor,
+                                           rdma::ClientSlotPool* slot_pool)
         : chunk_store_(std::move(chunk_store)),
           read_backend_(read_backend),
-          store_executor_(store_executor)
+          store_executor_(store_executor),
+          slot_pool_(slot_pool)
     {
     }
 
@@ -289,6 +305,228 @@ namespace storedemo
             context->response->set_error_detail(error);
         }
         context->target_region.reset();
+
+        if (context->done != nullptr)
+        {
+            context->done->Run();
+        }
+    }
+
+    // Push READY 入口：校验归属与 Generation 后，把 Slot 数据交给 ChunkStore 持久化。
+    void StorageRdmaService::PushReady(google::protobuf::RpcController* controller,
+                                       const raft::rdma::PushReadyRequest* request,
+                                       raft::rdma::PushReadyResponse* response,
+                                       google::protobuf::Closure* done)
+    {
+        if (request == nullptr || response == nullptr || done == nullptr)
+        {
+            if (controller != nullptr)
+            {
+                controller->SetFailed("StorageRdmaService::PushReady requires request, response, and done");
+            }
+            if (done != nullptr)
+            {
+                done->Run();
+            }
+            return;
+        }
+
+        std::string error;
+        if (slot_pool_ == nullptr)
+        {
+            controller->SetFailed("RDMA Push slot pool is unavailable (T005 transport pending)");
+            done->Run();
+            return;
+        }
+        if (!slot_pool_->valid())
+        {
+            controller->SetFailed("RDMA Push slot pool is invalidated");
+            done->Run();
+            return;
+        }
+        if (chunk_store_ == nullptr)
+        {
+            controller->SetFailed("StorageRdmaService has no ChunkStore");
+            done->Run();
+            return;
+        }
+
+        if (request->chunk_id().empty())
+        {
+            controller->SetFailed("Push READY requires a non-empty chunk_id");
+            done->Run();
+            return;
+        }
+        if (request->length() == 0 || request->length() > slot_pool_->slot_capacity())
+        {
+            controller->SetFailed("Push READY length exceeds the slot capacity");
+            done->Run();
+            return;
+        }
+
+        const ChunkChecksum checksum = ToStoreChecksum(request->checksum());
+        if (!checksum.IsSet())
+        {
+            controller->SetFailed("Push READY requires a supported checksum algorithm and value");
+            done->Run();
+            return;
+        }
+
+        ChunkIdentity identity;
+        std::string detail;
+        if (ParseChunkId(request->chunk_id(), &identity, &detail) != StorageNodeStatusCode::kOk)
+        {
+            controller->SetFailed(detail.empty() ? "Push READY chunk_id is invalid" : detail);
+            done->Run();
+            return;
+        }
+        identity.offset = request->offset();
+
+        if (request->connection_generation() != slot_pool_->connection_generation())
+        {
+            controller->SetFailed("stale connection generation");
+            done->Run();
+            return;
+        }
+        if (request->pool_generation() != slot_pool_->pool_generation())
+        {
+            controller->SetFailed("stale pool generation");
+            done->Run();
+            return;
+        }
+
+        const std::optional<rdma::RemoteSlot> slot = slot_pool_->Slot(request->slot_id());
+        if (!slot.has_value())
+        {
+            controller->SetFailed("unknown slot id");
+            done->Run();
+            return;
+        }
+        if (slot->generation != request->slot_generation())
+        {
+            controller->SetFailed("stale slot generation");
+            done->Run();
+            return;
+        }
+        if (request->length() > slot->capacity)
+        {
+            controller->SetFailed("Push READY length exceeds the slot capacity");
+            done->Run();
+            return;
+        }
+        if (slot->state != rdma::SlotState::kFree)
+        {
+            controller->SetFailed("slot is busy or already pending");
+            done->Run();
+            return;
+        }
+
+        if (!slot_pool_->MarkReady(request->slot_id(), request->slot_generation(), &error))
+        {
+            controller->SetFailed(error);
+            done->Run();
+            return;
+        }
+        if (!slot_pool_->BeginFlushing(request->slot_id(), request->slot_generation(), &error))
+        {
+            slot_pool_->AbortReady(request->slot_id(), request->slot_generation(), nullptr);
+            controller->SetFailed(error);
+            done->Run();
+            return;
+        }
+
+        auto context = std::make_shared<PushContext>();
+        context->controller = controller;
+        context->response = response;
+        context->done = done;
+        context->request = *request;
+        context->identity = identity;
+        context->slot_id = request->slot_id();
+        context->slot_generation = request->slot_generation();
+
+        std::string executor_error;
+        if (!RunOnExecutor(store_executor_,
+                           [this, context] { RunPushStorePhase(context); },
+                           &executor_error))
+        {
+            FailPushContext(context, executor_error, true);
+        }
+    }
+
+    // Push store 阶段：拷贝 Slot 数据、调用 WriteChunk、恢复 Slot 并执行 done。
+    void StorageRdmaService::RunPushStorePhase(const std::shared_ptr<PushContext>& context)
+    {
+        if (context == nullptr || context->finished.exchange(true))
+        {
+            return;
+        }
+
+        const void* slot_bytes = slot_pool_->slot_data(context->slot_id);
+        if (slot_bytes == nullptr)
+        {
+            FailPushContext(context, "slot buffer is unavailable", true);
+            return;
+        }
+
+        std::string payload;
+        payload.assign(static_cast<const char*>(slot_bytes), static_cast<std::size_t>(context->request.length()));
+
+        WriteChunkRequest write_request;
+        write_request.request_id = "rdma-push:" + context->request.chunk_id();
+        write_request.identity = context->identity;
+        write_request.expected_size = context->request.length();
+        write_request.expected_checksum = ToStoreChecksum(context->request.checksum());
+        write_request.payload = std::move(payload);
+
+        const WriteChunkResponse write_response = chunk_store_->WriteChunk(write_request);
+
+        const bool slot_released =
+            slot_pool_->ReleaseSlot(context->slot_id, context->slot_generation, nullptr);
+
+        if (context->response != nullptr)
+        {
+            context->response->set_chunk_id(context->request.chunk_id());
+            context->response->set_ok(write_response.ok());
+            context->response->set_already_exists(write_response.already_exists);
+            context->response->set_durable(write_response.durable);
+            context->response->set_slot_reusable(slot_released);
+            context->response->set_error_detail(write_response.error_detail);
+        }
+
+        if (!write_response.ok() && context->controller != nullptr)
+        {
+            context->controller->SetFailed(write_response.error_detail.empty()
+                                               ? "chunk store write failed"
+                                               : write_response.error_detail);
+        }
+
+        if (context->done != nullptr)
+        {
+            context->done->Run();
+        }
+    }
+
+    // Push 失败收尾；release_slot 表示从 FLUSHING 安全恢复 FREE。
+    void StorageRdmaService::FailPushContext(const std::shared_ptr<PushContext>& context,
+                                             const std::string& error,
+                                             bool release_slot)
+    {
+        if (context->controller != nullptr)
+        {
+            context->controller->SetFailed(error);
+        }
+        if (context->response != nullptr)
+        {
+            context->response->set_chunk_id(context->request.chunk_id());
+            context->response->set_ok(false);
+            context->response->set_durable(false);
+            context->response->set_slot_reusable(release_slot);
+            context->response->set_error_detail(error);
+        }
+        if (release_slot && slot_pool_ != nullptr)
+        {
+            slot_pool_->ReleaseSlot(context->slot_id, context->slot_generation, nullptr);
+        }
 
         if (context->done != nullptr)
         {
