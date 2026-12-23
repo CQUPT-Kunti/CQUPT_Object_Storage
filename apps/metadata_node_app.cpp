@@ -2,7 +2,7 @@
 #include "cluster/node_identity.h"
 #include "metadata.grpc.pb.h"
 #include "raft/common/config.h"
-#include "raft/node/raft_node.h"
+#include "raft/core/raft_node.h"
 #include "view/view_client.h"
 
 #include <grpcpp/grpcpp.h>

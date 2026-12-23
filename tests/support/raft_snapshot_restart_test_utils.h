@@ -20,9 +20,9 @@
 
 #include "raft/common/config.h"
 #include "raft/common/propose.h"
-#include "raft/node/raft_node.h"
+#include "raft/core/raft_node.h"
 #include "raft/state_machine/metadata_state_machine.h"
-#include "raft/storage/snapshot_storage.h"
+#include "raft/snapshot/snapshot_storage.h"
 #include "support/metadata_test_utils.h"
 
 namespace raftdemo::test

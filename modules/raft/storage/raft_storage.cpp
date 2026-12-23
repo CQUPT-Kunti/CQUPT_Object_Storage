@@ -27,7 +27,7 @@
 #include <utility>
 #include <vector>
 
-#include "raft/node/raft_node.h"
+#include "raft/core/raft_node.h"
 
 #if defined(_WIN32)
 #include <windows.h>

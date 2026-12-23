@@ -7,6 +7,7 @@
 
 - `replicator.h`
 - `replicator.cpp`
+- `raft_replication.cpp`：从 `RaftNode` 拆出的复制协调成员（`GetOrCreateReplicatorLocked`、`ReplicateLogEntryToMajority`、`AdvanceCommitIndexUnlocked`、`OnAppendEntries`）
 
 ## Responsibilities
 

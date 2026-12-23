@@ -5,12 +5,12 @@
             "name": "debug-ninja-low-parallel",
             "displayName": "Debug Ninja low parallel",
             "generator": "Ninja",
-            "binaryDir": "${sourceDir}/build/linux",
+            "binaryDir": "/media/yangjilei/Elements/yjl/CQUPT_Raft",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug",
                 "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
                 "VCPKG_TARGET_TRIPLET": "x64-linux",
-                "RAFT_BUILD_JOBS": "2",
+                "RAFT_BUILD_JOBS": "6",
                 "RAFT_LINK_JOBS": "1",
                 "RAFT_PROTO_JOBS": "1"
             }
@@ -59,7 +59,7 @@
             "name": "debug-ninja-low-parallel",
             "displayName": "Build Debug Ninja low parallel",
             "configurePreset": "debug-ninja-low-parallel",
-            "jobs": 2
+            "jobs": 6
         },
         {
             "name": "debug-ninja-safe",

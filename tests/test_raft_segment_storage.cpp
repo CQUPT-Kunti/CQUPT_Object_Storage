@@ -18,7 +18,7 @@
 #include "metadata_raft_test_utils.h"
 #include "raft/common/config.h"
 #include "raft/common/propose.h"
-#include "raft/node/raft_node.h"
+#include "raft/core/raft_node.h"
 #include "raft/storage/raft_storage.h"
 
 namespace raftdemo

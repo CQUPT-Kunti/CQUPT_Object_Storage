@@ -1,6 +1,6 @@
 # Scope
 
-负责 Raft 持久化边界：硬状态、segment log、snapshot catalog。
+负责 Raft 持久化边界：硬状态与 WAL（segment log）。
 
 本模块遵守根 AGENTS.md 的 C++ 头文件 / 源文件规则：`.h` 表达接口和契约，`.cpp` 承担具体实现。
 
@@ -17,15 +17,12 @@ storage 模块中的持久化代码不允许按平台静默降级。
 
 - `raft_storage.h`
 - `raft_storage.cpp`
-- `snapshot_storage.h`
-- `snapshot_storage.cpp`
 
 ## Responsibilities
 
 - `meta.bin` 读写
 - segment log 读写、校验、截断与替换
 - legacy `raft_state.bin` 兼容加载
-- snapshot 目录保存、枚举、校验和 prune
 
 ## Out of Scope
 
@@ -36,7 +33,7 @@ storage 模块中的持久化代码不允许按平台静默降级。
 ## Dependencies
 
 - 允许依赖：标准库
-- 当前 `raft_storage.cpp` 结构上依赖 `raft/node/raft_node.h` 中的 `LogRecord`
+- 当前 `raft_storage.cpp` 结构上依赖 `raft/core/raft_node.h` 中的 `LogRecord`
 - 不应该依赖：`apps`、`raft/service`
 
 ## Change Rules

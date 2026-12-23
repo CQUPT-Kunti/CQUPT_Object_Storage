@@ -401,12 +401,21 @@ add_library(raft_core
   modules/raft/runtime/thread_pool.cpp
   modules/raft/common/command.cpp
   modules/raft/common/metadata_command.cpp
-  modules/raft/node/raft_node.cpp
+  modules/raft/core/raft_node.cpp
+  modules/raft/core/raft_node_internal.cpp
+  modules/raft/core/raft_membership.cpp
+  modules/raft/election/raft_election.cpp
+  modules/raft/log/raft_log.cpp
+  modules/raft/proposal/raft_proposal.cpp
+  modules/raft/apply/raft_apply.cpp
+  modules/raft/snapshot/raft_snapshot.cpp
+  modules/raft/transport/raft_transport.cpp
+  modules/raft/replication/raft_replication.cpp
   modules/raft/service/raft_service_impl.cpp
   modules/raft/service/metadata_service_impl.cpp
   modules/raft/state_machine/metadata_state_machine.cpp
   modules/raft/storage/raft_storage.cpp
-  modules/raft/storage/snapshot_storage.cpp
+  modules/raft/snapshot/snapshot_storage.cpp
   modules/raft/replication/replicator.cpp
 )
 

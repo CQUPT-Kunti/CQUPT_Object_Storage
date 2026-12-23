@@ -1,4 +1,4 @@
-#include "raft/node/raft_node.h"
+#include "raft/core/raft_node.h"
 
 #include <algorithm>
 #include <cctype>
@@ -23,7 +23,7 @@
 #include "raft/service/raft_service_impl.h"
 #include "raft/replication/replicator.h"
 #include "raft/state_machine/metadata_state_machine.h"
-#include "raft/storage/snapshot_storage.h"
+#include "raft/snapshot/snapshot_storage.h"
 
 namespace raftdemo
 {
@@ -86,7 +86,8 @@ namespace raftdemo
         return false;
       }
 
-      auto decode_nibble = [](const char ch) -> int {
+      auto decode_nibble = [](const char ch) -> int
+      {
         if (ch >= '0' && ch <= '9')
         {
           return ch - '0';
@@ -367,7 +368,8 @@ namespace raftdemo
       }
       return std::any_of(config.peers.begin(),
                          config.peers.end(),
-                         [candidate_raft_id](const PeerConfig &peer) {
+                         [candidate_raft_id](const PeerConfig &peer)
+                         {
                            return peer.node_id == candidate_raft_id;
                          });
     }
@@ -482,7 +484,7 @@ namespace raftdemo
       // those entries were already applied and would skip replay, leaving an
       // empty metadata state after a pure-log restart.
       commit_index_ = std::max<std::uint64_t>(persistent_state.commit_index,
-                                             persistent_state.last_applied);
+                                              persistent_state.last_applied);
       last_applied_ = 0;
       log_ = std::move(persistent_state.log);
       if (log_.empty())
@@ -727,30 +729,30 @@ namespace raftdemo
     }
   }
 
-
-Replicator *RaftNode::GetOrCreateReplicatorLocked(const PeerConfig &peer)
-{
-  auto it = replicators_.find(peer.node_id);
-  if (it != replicators_.end())
+  Replicator *RaftNode::GetOrCreateReplicatorLocked(const PeerConfig &peer)
   {
-    return it->second.get();
-  }
+    auto it = replicators_.find(peer.node_id);
+    if (it != replicators_.end())
+    {
+      return it->second.get();
+    }
 
-  const bool is_pending_learner =
-      std::any_of(pending_add_learner_proposals_.begin(),
-                  pending_add_learner_proposals_.end(),
-                  [&peer](const PendingAddLearnerProposal &proposal) {
-                    return proposal.candidate_raft_id == peer.node_id &&
-                           proposal.candidate_raft_address == peer.address;
-                  });
-  const auto target_role = is_pending_learner
-                               ? ReplicationTargetRole::kLearner
-                               : ReplicationTargetRole::kCommittedVoter;
-  auto replicator = std::make_unique<Replicator>(*this, peer, target_role);
-  Replicator *raw = replicator.get();
-  replicators_.emplace(peer.node_id, std::move(replicator));
-  return raw;
-}
+    const bool is_pending_learner =
+        std::any_of(pending_add_learner_proposals_.begin(),
+                    pending_add_learner_proposals_.end(),
+                    [&peer](const PendingAddLearnerProposal &proposal)
+                    {
+                      return proposal.candidate_raft_id == peer.node_id &&
+                             proposal.candidate_raft_address == peer.address;
+                    });
+    const auto target_role = is_pending_learner
+                                 ? ReplicationTargetRole::kLearner
+                                 : ReplicationTargetRole::kCommittedVoter;
+    auto replicator = std::make_unique<Replicator>(*this, peer, target_role);
+    Replicator *raw = replicator.get();
+    replicators_.emplace(peer.node_id, std::move(replicator));
+    return raw;
+  }
 
   bool RaftNode::IsRunning() const
   {
@@ -1050,7 +1052,8 @@ Replicator *RaftNode::GetOrCreateReplicatorLocked(const PeerConfig &peer)
       return result;
     }
 
-    const auto is_same_pending = [&](const PendingAddLearnerProposal &pending) {
+    const auto is_same_pending = [&](const PendingAddLearnerProposal &pending)
+    {
       return pending.cluster_id == request.cluster_id &&
              pending.node_id == request.node_id &&
              pending.candidate_raft_id == request.candidate_raft_id &&
@@ -1062,7 +1065,8 @@ Replicator *RaftNode::GetOrCreateReplicatorLocked(const PeerConfig &peer)
              pending.data_dir_fingerprint == request.data_dir_fingerprint;
     };
 
-    const auto conflicts_with_pending = [&](const PendingAddLearnerProposal &pending) {
+    const auto conflicts_with_pending = [&](const PendingAddLearnerProposal &pending)
+    {
       if (pending.cluster_id != request.cluster_id)
       {
         return false;
@@ -1117,7 +1121,8 @@ Replicator *RaftNode::GetOrCreateReplicatorLocked(const PeerConfig &peer)
     std::sort(pending_add_learner_proposals_.begin(),
               pending_add_learner_proposals_.end(),
               [](const PendingAddLearnerProposal &lhs,
-                 const PendingAddLearnerProposal &rhs) {
+                 const PendingAddLearnerProposal &rhs)
+              {
                 return lhs.candidate_raft_id < rhs.candidate_raft_id;
               });
     InitializePendingLearnerReplicationStateLocked(pending_proposal);
@@ -1170,7 +1175,8 @@ Replicator *RaftNode::GetOrCreateReplicatorLocked(const PeerConfig &peer)
       auto pending_it = std::find_if(
           pending_add_learner_proposals_.begin(),
           pending_add_learner_proposals_.end(),
-          [&request](const PendingAddLearnerProposal &pending) {
+          [&request](const PendingAddLearnerProposal &pending)
+          {
             return pending.cluster_id == request.cluster_id &&
                    pending.node_id == request.node_id &&
                    pending.candidate_raft_id == request.candidate_raft_id &&
@@ -1670,33 +1676,33 @@ Replicator *RaftNode::GetOrCreateReplicatorLocked(const PeerConfig &peer)
     }
   }
 
-void RaftNode::SendHeartbeats()
-{
-  std::vector<PeerConfig> peers;
-  std::uint64_t term = 0;
-
+  void RaftNode::SendHeartbeats()
   {
-    std::lock_guard<std::mutex> lk(mu_);
-    if (!running_.load() || role_ != Role::kLeader)
-    {
-      return;
-    }
-    peers = BuildUniqueCommittedVoterPeers(config_);
-    const auto learner_peers = LearnerReplicationPeersLocked();
-    peers.insert(peers.end(), learner_peers.begin(), learner_peers.end());
-    term = current_term_;
+    std::vector<PeerConfig> peers;
+    std::uint64_t term = 0;
 
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (!running_.load() || role_ != Role::kLeader)
+      {
+        return;
+      }
+      peers = BuildUniqueCommittedVoterPeers(config_);
+      const auto learner_peers = LearnerReplicationPeersLocked();
+      peers.insert(peers.end(), learner_peers.begin(), learner_peers.end());
+      term = current_term_;
+
+      for (const auto &peer : peers)
+      {
+        GetOrCreateReplicatorLocked(peer);
+      }
+    }
+
+    auto weak = weak_from_this();
     for (const auto &peer : peers)
     {
-      GetOrCreateReplicatorLocked(peer);
-    }
-  }
-
-  auto weak = weak_from_this();
-  for (const auto &peer : peers)
-  {
-    rpc_pool_.Submit([weak, peer, term]
-                     {
+      rpc_pool_.Submit([weak, peer, term]
+                       {
     auto self = weak.lock();
     if (!self || !self->running_.load()) {
       return;
@@ -1724,8 +1730,8 @@ void RaftNode::SendHeartbeats()
             result.message);
       }
     } });
+    }
   }
-}
 
   bool RaftNode::BecomeFollowerLocked(std::uint64_t new_term, int new_leader,
                                       const std::string &reason)
@@ -2679,7 +2685,8 @@ void RaftNode::SendHeartbeats()
       if (pending.candidate_raft_id == config_.node_id ||
           std::any_of(config_.peers.begin(),
                       config_.peers.end(),
-                      [&pending](const PeerConfig &peer) {
+                      [&pending](const PeerConfig &peer)
+                      {
                         return peer.node_id == pending.candidate_raft_id;
                       }))
       {
@@ -3364,103 +3371,51 @@ void RaftNode::SendHeartbeats()
     return new_index;
   }
 
-RaftNode::ReplicationOutcome RaftNode::ReplicateLogEntryToMajority(
-    std::uint64_t log_index)
-{
-  return ReplicateLogEntryToMajority(
-      log_index,
-      std::chrono::steady_clock::now() + ScaleDeadline(config_.rpc_deadline, 20));
-}
-
-RaftNode::ReplicationOutcome RaftNode::ReplicateLogEntryToMajority(
-    std::uint64_t log_index,
-    std::chrono::steady_clock::time_point deadline)
-{
-
-  while (std::chrono::steady_clock::now() < deadline)
+  RaftNode::ReplicationOutcome RaftNode::ReplicateLogEntryToMajority(
+      std::uint64_t log_index)
   {
-    std::vector<PeerConfig> peers;
-    std::uint64_t term = 0;
-    {
-      std::lock_guard<std::mutex> lk(mu_);
-      if (!running_.load() || role_ != Role::kLeader)
-      {
-        return ReplicationOutcome::kLostLeadership;
-      }
-      if (!HasLogAtIndexLocked(log_index))
-      {
-        return log_index <= last_snapshot_index_ ? ReplicationOutcome::kReplicated
-                                                 : ReplicationOutcome::kLogUnavailable;
-      }
-      peers = BuildUniqueCommittedVoterPeers(config_);
-      term = current_term_;
+    return ReplicateLogEntryToMajority(
+        log_index,
+        std::chrono::steady_clock::now() + ScaleDeadline(config_.rpc_deadline, 20));
+  }
 
-      for (const auto &peer : peers)
+  RaftNode::ReplicationOutcome RaftNode::ReplicateLogEntryToMajority(
+      std::uint64_t log_index,
+      std::chrono::steady_clock::time_point deadline)
+  {
+
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+      std::vector<PeerConfig> peers;
+      std::uint64_t term = 0;
       {
-        GetOrCreateReplicatorLocked(peer);
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!running_.load() || role_ != Role::kLeader)
+        {
+          return ReplicationOutcome::kLostLeadership;
+        }
+        if (!HasLogAtIndexLocked(log_index))
+        {
+          return log_index <= last_snapshot_index_ ? ReplicationOutcome::kReplicated
+                                                   : ReplicationOutcome::kLogUnavailable;
+        }
+        peers = BuildUniqueCommittedVoterPeers(config_);
+        term = current_term_;
+
+        for (const auto &peer : peers)
+        {
+          GetOrCreateReplicatorLocked(peer);
+        }
       }
-    }
 
-    const std::size_t majority = ComputeCommittedVoterQuorumSize(config_);
-    if (majority <= 1)
-    {
-      return ReplicationOutcome::kReplicated;
-    }
-
-    {
-      std::lock_guard<std::mutex> lk(mu_);
-      const std::size_t replicated_count =
-          CountReplicatedCommittedVoters(config_, match_index_, log_index);
-      if (replicated_count >= majority)
+      const std::size_t majority = ComputeCommittedVoterQuorumSize(config_);
+      if (majority <= 1)
       {
         return ReplicationOutcome::kReplicated;
       }
-    }
-
-    for (const auto &peer : peers)
-    {
-      Replicator *replicator = nullptr;
-      {
-        std::lock_guard<std::mutex> lk(mu_);
-        if (!running_.load() || role_ != Role::kLeader || current_term_ != term)
-        {
-          return ReplicationOutcome::kLostLeadership;
-        }
-        const auto it = match_index_.find(peer.node_id);
-        if (it != match_index_.end() && it->second >= log_index)
-        {
-          continue;
-        }
-        replicator = GetOrCreateReplicatorLocked(peer);
-      }
-
-      bool should_apply = false;
-      if (replicator != nullptr)
-      {
-        replicator->ReplicateOnce(term, log_index, &should_apply);
-      }
-
-      if (should_apply)
-      {
-        ApplyResult result = ApplyCommittedEntries();
-        if (!result.Ok)
-        {
-          Log(NodeTag(config_.node_id),
-              "apply committed entries failed after replication, reason=",
-              result.message);
-        }
-      }
 
       {
         std::lock_guard<std::mutex> lk(mu_);
-        if (!running_.load())
-        {
-          return ReplicationOutcome::kLostLeadership;
-        }
-        if (role_ != Role::kLeader || current_term_ != term)
-        {
-          return ReplicationOutcome::kLostLeadership;
-        }
         const std::size_t replicated_count =
             CountReplicatedCommittedVoters(config_, match_index_, log_index);
         if (replicated_count >= majority)
@@ -3468,13 +3423,65 @@ RaftNode::ReplicationOutcome RaftNode::ReplicateLogEntryToMajority(
           return ReplicationOutcome::kReplicated;
         }
       }
+
+      for (const auto &peer : peers)
+      {
+        Replicator *replicator = nullptr;
+        {
+          std::lock_guard<std::mutex> lk(mu_);
+          if (!running_.load() || role_ != Role::kLeader || current_term_ != term)
+          {
+            return ReplicationOutcome::kLostLeadership;
+          }
+          const auto it = match_index_.find(peer.node_id);
+          if (it != match_index_.end() && it->second >= log_index)
+          {
+            continue;
+          }
+          replicator = GetOrCreateReplicatorLocked(peer);
+        }
+
+        bool should_apply = false;
+        if (replicator != nullptr)
+        {
+          replicator->ReplicateOnce(term, log_index, &should_apply);
+        }
+
+        if (should_apply)
+        {
+          ApplyResult result = ApplyCommittedEntries();
+          if (!result.Ok)
+          {
+            Log(NodeTag(config_.node_id),
+                "apply committed entries failed after replication, reason=",
+                result.message);
+          }
+        }
+
+        {
+          std::lock_guard<std::mutex> lk(mu_);
+          if (!running_.load())
+          {
+            return ReplicationOutcome::kLostLeadership;
+          }
+          if (role_ != Role::kLeader || current_term_ != term)
+          {
+            return ReplicationOutcome::kLostLeadership;
+          }
+          const std::size_t replicated_count =
+              CountReplicatedCommittedVoters(config_, match_index_, log_index);
+          if (replicated_count >= majority)
+          {
+            return ReplicationOutcome::kReplicated;
+          }
+        }
+      }
+
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    return ReplicationOutcome::kTimeout;
   }
-
-  return ReplicationOutcome::kTimeout;
-}
 
   void RaftNode::AdvanceCommitIndexUnlocked()
   {
@@ -3981,7 +3988,8 @@ RaftNode::ReplicationOutcome RaftNode::ReplicateLogEntryToMajority(
     pending_add_learner_proposals_.erase(
         std::remove_if(pending_add_learner_proposals_.begin(),
                        pending_add_learner_proposals_.end(),
-                       [&target_voters](const PendingAddLearnerProposal &proposal) {
+                       [&target_voters](const PendingAddLearnerProposal &proposal)
+                       {
                          return target_voters.find(proposal.candidate_raft_id) !=
                                 target_voters.end();
                        }),
@@ -4218,7 +4226,8 @@ RaftNode::ReplicationOutcome RaftNode::ReplicateLogEntryToMajority(
     std::sort(ready_promotions.begin(),
               ready_promotions.end(),
               [](const AtomicBatchPromotionTarget &lhs,
-                 const AtomicBatchPromotionTarget &rhs) {
+                 const AtomicBatchPromotionTarget &rhs)
+              {
                 return lhs.raft_id < rhs.raft_id;
               });
     ready_promotions.resize(2U);

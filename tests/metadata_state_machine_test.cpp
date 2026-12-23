@@ -1,7 +1,7 @@
 #include "support/metadata_test_utils.h"
 #include "raft/common/metadata_command.h"
 #include "raft/common/metadata_result.h"
-#include "raft/node/raft_node.h"
+#include "raft/core/raft_node.h"
 #include "raft/state_machine/metadata_state_machine.h"
 
 #include <gtest/gtest.h>

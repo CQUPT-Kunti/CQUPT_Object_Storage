@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "raft/storage/snapshot_storage.h"
+#include "raft/snapshot/snapshot_storage.h"
 
 namespace raftdemo {
 namespace {

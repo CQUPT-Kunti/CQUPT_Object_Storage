@@ -17,7 +17,7 @@
 
 #include "raft/common/config.h"
 #include "raft/runtime/logging.h"
-#include "raft/node/raft_node.h"
+#include "raft/core/raft_node.h"
 
 namespace raftdemo
 {

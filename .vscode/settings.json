@@ -1,5 +1,5 @@
 {
-    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/linux/compile_commands.json",
+    "C_Cpp.default.compileCommands": "/media/yangjilei/Elements/yjl/CQUPT_Raft/compile_commands.json",
     "C_Cpp.default.cppStandard": "c++20",
     "C_Cpp.default.intelliSenseMode": "linux-gcc-x64",
     "cmake.configureOnOpen": false,

@@ -13,7 +13,7 @@
 #include "raft/common/config.h"
 #include "raft/common/metadata_command.h"
 #include "raft/common/propose.h"
-#include "raft/node/raft_node.h"
+#include "raft/core/raft_node.h"
 #include "metadata_raft_test_utils.h"
 
 namespace raftdemo

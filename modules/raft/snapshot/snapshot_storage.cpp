@@ -1,4 +1,4 @@
-#include "raft/storage/snapshot_storage.h"
+#include "raft/snapshot/snapshot_storage.h"
 
 #include <algorithm>
 #include <cerrno>

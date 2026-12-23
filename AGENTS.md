@@ -43,13 +43,27 @@
 - `modules/raft/runtime`
   - 日志、定时器、线程池
 - `modules/raft/service`
-  - gRPC Raft/KV 服务适配层
-- `modules/raft/node`
-  - `RaftNode` 核心状态与调度
+  - gRPC Raft/Metadata 服务适配层
+- `modules/raft/core`
+  - `RaftNode` 核心状态定义、生命周期、成员控制与协调
+- `modules/raft/election`
+  - 选举、任期管理、角色转换与投票处理
+- `modules/raft/log`
+  - 日志索引管理、日志压缩/恢复、冲突提示
+- `modules/raft/proposal`
+  - 提案生命周期、Metadata proposal tracker、no-op 提案
+- `modules/raft/apply`
+  - 已提交日志执行调度
+- `modules/raft/snapshot`
+  - 快照协调、异步 worker、InstallSnapshot 处理、snapshot catalog 持久化
+- `modules/raft/transport`
+  - Raft gRPC 通信装配与共识 RPC 发送封装
+- `modules/raft/group`
+  - Multi-Raft 管理预留目录（当前无代码）
 - `modules/raft/replication`
-  - 单 follower 复制状态机
+  - 单 follower 复制状态机与 Leader 复制协调
 - `modules/raft/storage`
-  - Raft 硬状态、segment log、snapshot catalog 持久化
+  - Raft 硬状态、WAL（segment log）持久化
 - `modules/raft/state_machine`
   - KV / metadata 状态机与状态机快照格式
 - `proto`
@@ -130,7 +144,14 @@ CTEST_PARALLEL_LEVEL=1 ./test.sh --group all
   - `raft/metadata/...`
   - `raft/runtime/...`
   - `raft/service/...`
-  - `raft/node/...`
+  - `raft/core/...`
+  - `raft/election/...`
+  - `raft/log/...`
+  - `raft/proposal/...`
+  - `raft/apply/...`
+  - `raft/snapshot/...`
+  - `raft/transport/...`
+  - `raft/group/...`
   - `raft/replication/...`
   - `raft/storage/...`
   - `raft/state_machine/...`
@@ -151,8 +172,14 @@ CTEST_PARALLEL_LEVEL=1 ./test.sh --group all
 ## 跨模块修改规则
 
 - 先定位主模块，再最小化波及范围。
-- 如果修改 `modules/raft/node`，通常要检查：
+- 如果修改 `modules/raft/core`，通常要检查：
+  - `modules/raft/election`
   - `modules/raft/replication`
+  - `modules/raft/log`
+  - `modules/raft/proposal`
+  - `modules/raft/apply`
+  - `modules/raft/snapshot`
+  - `modules/raft/transport`
   - `modules/raft/storage`
   - `modules/raft/state_machine`
   - 相关 Raft 测试
@@ -163,8 +190,14 @@ CTEST_PARALLEL_LEVEL=1 ./test.sh --group all
 - `proto/`
 - `modules/raft/service`
 - `modules/raft/storage`
-- `modules/raft/node`
+- `modules/raft/core`
+- `modules/raft/election`
 - `modules/raft/replication`
+- `modules/raft/log`
+- `modules/raft/proposal`
+- `modules/raft/apply`
+- `modules/raft/snapshot`
+- `modules/raft/transport`
 - snapshot/restart/catch-up 相关测试
 - 并发与 crash recovery 路径
 

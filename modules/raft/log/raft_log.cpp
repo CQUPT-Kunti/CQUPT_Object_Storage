@@ -1,0 +1,204 @@
+#include "raft/core/raft_node.h"
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "raft/core/raft_node_internal.h"
+#include "raft/runtime/logging.h"
+#include "raft/common/metadata_command.h"
+#include "raft/service/metadata_service_impl.h"
+#include "raft/service/raft_service_impl.h"
+#include "raft/replication/replicator.h"
+#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/snapshot/snapshot_storage.h"
+
+namespace raftdemo
+{
+  using namespace raft_internal;
+
+  std::uint64_t RaftNode::FirstLogIndexLocked() const
+  {
+    return log_.empty() ? last_snapshot_index_ : log_.front().index;
+  }
+
+  std::uint64_t RaftNode::LastLogIndexLocked() const
+  {
+    return log_.empty() ? last_snapshot_index_ : log_.back().index;
+  }
+
+  std::uint64_t RaftNode::LastLogTermLocked() const
+  {
+    return log_.empty() ? last_snapshot_term_ : log_.back().term;
+  }
+
+  bool RaftNode::HasLogAtIndexLocked(std::uint64_t index) const
+  {
+    if (log_.empty())
+    {
+      return false;
+    }
+    return index >= log_.front().index && index <= log_.back().index;
+  }
+
+  std::size_t RaftNode::LogOffsetLocked(std::uint64_t index) const
+  {
+    return static_cast<std::size_t>(index - log_.front().index);
+  }
+
+  const LogRecord *RaftNode::LogAtIndexLocked(std::uint64_t index) const
+  {
+    if (!HasLogAtIndexLocked(index))
+    {
+      return nullptr;
+    }
+    return &log_[LogOffsetLocked(index)];
+  }
+
+  std::uint64_t RaftNode::TermAtIndexLocked(std::uint64_t index) const
+  {
+    if (index == last_snapshot_index_)
+    {
+      return last_snapshot_term_;
+    }
+    const LogRecord *record = LogAtIndexLocked(index);
+    return record == nullptr ? 0 : record->term;
+  }
+
+  std::uint64_t RaftNode::FirstIndexOfTermLocked(std::uint64_t term) const
+  {
+    for (const auto &record : log_)
+    {
+      if (record.term == term)
+      {
+        return record.index;
+      }
+    }
+    return 0;
+  }
+
+  void RaftNode::CompactLogPrefixLocked(std::uint64_t last_included_index,
+                                        std::uint64_t last_included_term)
+  {
+    RestoreLogAfterSnapshotLocked(last_included_index, last_included_term, true);
+  }
+
+  void RaftNode::RestoreLogAfterSnapshotLocked(std::uint64_t last_included_index,
+                                               std::uint64_t last_included_term,
+                                               bool keep_suffix_when_boundary_matches)
+  {
+    if (last_included_index <= last_snapshot_index_ && !log_.empty() &&
+        log_.front().index == last_snapshot_index_)
+    {
+      return;
+    }
+
+    bool keep_suffix = false;
+    if (keep_suffix_when_boundary_matches)
+    {
+      const LogRecord *boundary = LogAtIndexLocked(last_included_index);
+      keep_suffix = boundary != nullptr && boundary->term == last_included_term;
+      if (!keep_suffix && last_included_index == last_snapshot_index_)
+      {
+        keep_suffix = last_snapshot_term_ == last_included_term;
+      }
+    }
+
+    std::vector<LogRecord> compacted;
+    compacted.push_back(LogRecord{last_included_index, last_included_term,
+                                  kSnapshotMarkerCommand});
+
+    if (keep_suffix)
+    {
+      for (const auto &record : log_)
+      {
+        if (record.index > last_included_index)
+        {
+          compacted.push_back(record);
+        }
+      }
+    }
+
+    log_ = std::move(compacted);
+    last_snapshot_index_ = last_included_index;
+    last_snapshot_term_ = last_included_term;
+
+    if (commit_index_ < last_snapshot_index_)
+    {
+      commit_index_ = last_snapshot_index_;
+    }
+    if (last_applied_ < last_snapshot_index_)
+    {
+      last_applied_ = last_snapshot_index_;
+    }
+  }
+
+  void RaftNode::SetAppendEntriesConflictHintLocked(
+      std::uint64_t probe_index, raft::AppendEntriesResponse *response) const
+  {
+    if (response == nullptr)
+    {
+      return;
+    }
+
+    response->set_last_log_index(LastLogIndexLocked());
+    response->set_conflict_index(0);
+    response->set_conflict_term(0);
+
+    if (probe_index < last_snapshot_index_)
+    {
+      response->set_conflict_index(SafeAddOne(last_snapshot_index_));
+      return;
+    }
+
+    if (!HasLogAtIndexLocked(probe_index))
+    {
+      response->set_conflict_index(SafeAddOne(LastLogIndexLocked()));
+      return;
+    }
+
+    const std::uint64_t conflict_term = TermAtIndexLocked(probe_index);
+    response->set_conflict_term(conflict_term);
+    response->set_conflict_index(FirstIndexOfTermLocked(conflict_term));
+  }
+
+  std::uint64_t RaftNode::AppendLocalLogUnlocked(const std::string &command_data)
+  {
+    const std::uint64_t new_index = SafeAddOne(LastLogIndexLocked());
+    log_.push_back(LogRecord{
+        new_index,
+        current_term_,
+        command_data,
+    });
+
+    match_index_[config_.node_id] = new_index;
+    next_index_[config_.node_id] = SafeAddOne(new_index);
+
+    std::string persist_error;
+    if (!PersistStateLocked(&persist_error))
+    {
+      log_.pop_back();
+      match_index_[config_.node_id] = LastLogIndexLocked();
+      next_index_[config_.node_id] = SafeAddOne(LastLogIndexLocked());
+      Log(NodeTag(config_.node_id), "append local log persist failed: ", persist_error);
+      return 0;
+    }
+
+    return new_index;
+  }
+
+} // namespace raftdemo

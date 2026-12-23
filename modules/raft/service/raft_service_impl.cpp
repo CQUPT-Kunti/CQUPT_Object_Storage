@@ -2,7 +2,7 @@
 
 #include <chrono>
 
-#include "raft/node/raft_node.h"
+#include "raft/core/raft_node.h"
 
 namespace raftdemo {
 

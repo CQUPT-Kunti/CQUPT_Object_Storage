@@ -23,7 +23,7 @@
 #include "raft/runtime/min_heap_timer.h"
 #include "raft/common/propose.h"
 #include "raft/storage/raft_storage.h"
-#include "raft/storage/snapshot_storage.h"
+#include "raft/snapshot/snapshot_storage.h"
 #include "raft/state_machine/state_machine_interface.h"
 #include "raft/runtime/thread_pool.h"
 

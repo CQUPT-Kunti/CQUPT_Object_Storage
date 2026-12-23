@@ -20,7 +20,7 @@
 #include "metadata_raft_test_utils.h"
 #include "raft/common/config.h"
 #include "raft/common/propose.h"
-#include "raft/node/raft_node.h"
+#include "raft/core/raft_node.h"
 #include "raft/state_machine/metadata_state_machine.h"
 #include "view/view_registry.h"
 
