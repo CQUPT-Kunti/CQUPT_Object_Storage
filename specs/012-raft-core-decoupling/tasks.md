@@ -232,3 +232,82 @@ T043 Metadata 业务回归
 - 不实现 Multi-Raft、Data Raft、DataStateMachine、PG、Monitor、RDMA、客户端重构、流水线读写、动态扩容、数据迁移或新的 WAL/快照格式。
 - 不修改现有协议语义、业务规则、命令编码、持久化格式、失败测试或测试断言来降低迁移难度。
 - 不创建兼容聚合库、委托壳或没有真实使用者的空接口。
+
+---
+
+## Phase 10: 阶段 0 — 现有 Raft 基线与现状冻结（扩展范围）
+
+**Purpose**: 在开始 10 阶段重构前冻结现状，作为后续“不退化”对照。
+
+- [ ] T047 记录当前 Raft 能力清单、可复跑测试、已知缺陷与 Metadata 耦合点到 `specs/012-raft-core-decoupling/baseline.md`（10 阶段版）。依赖：无。完成：四类清单齐全。需求：NFR-001、NFR-005、SC-08、SC-16。验证：清单与源码定位逐项对应。
+- [ ] T048 记录旧路径行为快照（仅日志、快照加尾部、落后副本、未完成成员变更），样本放仓库外临时目录。依赖：T047。完成：每个样本可由基线程序恢复并继续写入。需求：FR-010、FR-011、SC-06、SC-13、SC-14。
+- [ ] T049 执行现有回归并记录摘要与日志路径（不删除、不跳过失败）。依赖：T047。完成：通过项、已有失败、命令、配置、耗时、未验证平台齐全。需求：NFR-004、NFR-005、SC-16。
+
+**Checkpoint**: 阶段 0 基线可复核。
+
+## Phase 11: 阶段 1 — Raft Core 纯共识化
+
+**Purpose**: 移除 Core 对 Metadata 的直接依赖，改用通用二进制接口。
+
+- [ ] T050 移除 `core/raft_node.h`/`raft_node.cpp` 中 Metadata 前置声明、`ProposeMetadata`、具体 getter、`MetadataServiceImpl` 注册、`dynamic_cast<MetadataStateMachine>`；改为 `IStateMachine` + 通用 payload + 快照接口。依赖：T047。完成：Core 源码无 Metadata 业务符号。需求：FR-001、FR-002、FR-014、SC-01、SC-09。
+- [ ] T051 将业务编解码、校验、幂等、结果解释、Metadata 服务注册迁至 `modules/raft/metadata_app/`。依赖：T050。完成：Core 不持有业务去重表、不注册业务 RPC。需求：FR-012、FR-014。
+- [ ] T052 跑纯 Core 独立测试 `test_raft_core_standalone`（仅链接 `raft_core`）。依赖：T050、T051。完成：三条非 Metadata 载荷在所有副本按相同顺序应用；缺状态机拒绝写入。需求：SC-01、SC-09。
+
+**Checkpoint**: Core 纯共识化完成，原 Metadata 路径经适配可用。
+
+## Phase 12: 阶段 2 — 二进制日志协议与统一大小限制
+
+- [ ] T053 `LogEntry` 改为二进制 payload（0 字节 / 非法 UTF-8 / 任意二进制），加 `encoding_version`；`EntryType` 显式区分。依赖：T050。完成：边界矩阵 0B / 非法 UTF-8 / 4MiB / 4MiB+1 / 10MiB 按预期。需求：FR-005、SC-09。
+- [ ] T054 单条日志上限与 AppendEntries 批量预算作为两个独立限制；gRPC / RDMA / 配置 / Core 准入单一来源；不同 Group 可配不同阈值。依赖：T053。完成：无多处硬编码。需求：FR-005、NFR-004。
+
+**Checkpoint**: 二进制日志与限制统一完成。
+
+## Phase 13: 阶段 3 — WAL 与 HardState 完整持久化重构
+
+- [ ] T055 实现 `IRaftStorage` 语义：`Append / SyncThrough / SaveHardState / ReadRange / TruncateSuffix / CompactPrefix`；按字节分段、`Index → (段, 偏移)`、单帧校验、原子 HardState；删除全量日志重写。依赖：T053。完成：重启恢复不丢已提交条目；torn write 可识别截断。需求：FR-006、SC-10。
+- [ ] T056 安全门禁：未满足快照安全条件时拒绝 `CompactPrefix` / 删除 WAL。依赖：T055。完成：拒绝路径有明确错误。需求：FR-006、SC-10、SC-13。
+
+**Checkpoint**: WAL + HardState 持久化重构完成。
+
+## Phase 14: 阶段 4 — 复制并发、Commit 与 Apply
+
+- [ ] T057 每 Follower 独立复制状态机、并行复制、每 Peer 有界在途窗口。依赖：T053。完成：慢 Follower 不阻塞其他 Follower。需求：FR-007、SC-11。
+- [ ] T058 旧 Term / 乱序 / 重复响应防护：`nextIndex/matchIndex` 不回退、不跨缺口推进；当前任期提交规则；同组严格按 Index 有序 Apply；心跳选举独立调度。依赖：T057。完成：注入乱序/旧 Term 下 commit 与 apply 正确。需求：FR-007、FR-008、SC-11。
+
+**Checkpoint**: 复制并发与提交/应用边界完成。
+
+## Phase 15: 阶段 5 — Multi-Raft GroupManager 与 Group 隔离
+
+- [ ] T059 新增 `modules/raft/group/`：`GroupId`、`RaftGroupManager`、按 Group 状态与存储命名空间；未知 GroupId 明确拒绝。依赖：T050。完成：`GroupId{type,id}` 路由；未知拒绝。需求：FR-003、FR-009、SC-12。
+- [ ] T060 隔离验证：A 组故障注入下 B 组不受影响；同一 OSD 跨组不同角色。依赖：T059。完成：隔离测试覆盖状态/日志/快照/成员。需求：FR-003、SC-12。
+
+**Checkpoint**: Multi-Raft 隔离完成。
+
+## Phase 16: 阶段 6 — Snapshot、恢复与日志压缩
+
+- [ ] T061 快照走通用接口；重启恢复从快照覆盖点之后的 WAL 衔接 Apply；不得用历史 LastApplied 冒充已恢复内存；未满足安全条件拒绝压缩。依赖：T055、T059。完成：Snapshot 1000 → WAL 1001/1002/1003 衔接。需求：FR-010、SC-13。
+
+**Checkpoint**: 快照恢复衔接完成。
+
+## Phase 17: 阶段 7 — Raft Membership 动态成员管理
+
+- [ ] T062 `AddNode / RemoveNode`、落后节点追赶、快照传输、成员配置持久化；Joint Consensus 或等价安全协议；属于 Raft Core。依赖：T061。完成：变更期间不丢已提交数据；新节点追赶到一致。需求：FR-011、SC-14。
+
+**Checkpoint**: 动态成员管理完成。
+
+## Phase 18: 阶段 8 — Meta / Data 通用装配与接口验证
+
+- [ ] T063 `MockMetadataStateMachine` 与 `MockDataStateMachine` 共用同一 Core 并隔离运行；不接真实 Metadata DB / ChunkStore。依赖：T059、T061。完成：同一 Core 多 Group 隔离运行；新增业务不改 Core。需求：FR-016、SC-15。
+
+**Checkpoint**: Meta/Data 通用装配验证完成。
+
+## Phase 19: 阶段 9 — 全量验收、性能测试与旧路径清理
+
+- [ ] T064 全量回归（含阶段 0 基线）、性能基准、恢复测试、故障注入、隔离测试；清理或标记旧路径（旧 MetadataServiceImpl 注册、旧 ProposeMetadata、全量日志重写）。依赖：T063。完成：全量测试通过；无残留死代码或绕过新 Core 的路径。需求：FR-015、SC-16。
+
+**Checkpoint**: 10 阶段验收完成。
+
+## 扩展阶段依赖顺序
+
+- Phase 10 → 11 → 12 → 13 → 14 → 15 → 16 → 17 → 18 → 19 严格顺序；每阶段完成后保留其验收证据。
+- Phase 11（去业务化）是后续所有阶段的前置；Phase 12（二进制日志）是 Phase 13/14 的前置；Phase 13 是 Phase 16 的前置；Phase 15 是 Phase 16–18 的前置。

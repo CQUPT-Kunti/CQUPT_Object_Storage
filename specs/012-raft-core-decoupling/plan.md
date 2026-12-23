@@ -1,9 +1,14 @@
 # Raft 核心业务解耦与通用化重构技术方案
 
-**Feature 012 · Raft Core Decoupling**　｜　分支 `012-raft-core-decoupling`　｜　2026-12-22　｜　技术评审稿
+**Feature 012 · Raft Core Decoupling**　｜　分支 `012-raft-core-decoupling`　｜　2026-12-22（2026-12-23 按 10 阶段总纲扩写）　｜　技术评审稿
 
-依据 [已确认的规格](spec.md)、[项目宪章 v1.1.0](../../.specify/memory/constitution.md) 和总体设计 V1.1 第 4.1 节。
+依据 [已确认的规格](spec.md)、[项目宪章 v1.1.0](../../.specify/memory/constitution.md) 和总体设计 V1.1 第 4.1 / 5 / 7 / 11 / 12 节。
 源码定位基于 `28c8115` 及当前工作区。以下是拟实施的设计，未构建、运行测试或改变业务代码。
+
+> **范围说明（2026-12-23）**　本文第 1–12 节为 2026-12-22 的单组解耦技术方案（作为基准设计保留）。
+> 用户提供的 **10 阶段总纲** 已将范围扩展为 Multi-Raft 纯共识内核，新增内容见文末
+> **§13–§18**；两者冲突时以 §13–§18 为准（原“不做 Multi-Raft / 新 WAL / 4 MiB 数据日志”
+> 的限制已解除）。第 1–12 节中的接口、职责、兼容与验收约束仍继续适用。
 
 ## 1. 设计结论与范围
 
@@ -563,3 +568,224 @@ ctest --test-dir "$check_dir" -j 1 --no-tests=error \
 宪章 I–V 由同配置基线、历史样本、持久化失败和兼容回归验证。VI–VII 由独立构建、唯一提案执行与
 已提交应用验证。VIII–IX 由资源与锁审查、按文件授权和分阶段验收验证。
 构建选择和旧 C++ 业务入口删除均已确认。技术设计只放宽仓库内业务调用方的源码迁移范围，未放宽协议、持久化、测试和外部 RPC 保护。
+
+---
+
+## 13. Multi-Raft 纯共识内核设计（10 阶段扩展，2026-12-23）
+
+> 本节至 §18 是对 2026-12-22 单组解耦方案的**扩展**，新增 Multi-Raft、二进制日志、增量 WAL、
+> 复制并发、Membership 与 Meta/Data 通用装配。第 1–12 节的接口、职责、兼容与验收约束继续适用；
+> 与第 1–12 节冲突处（原禁止 Multi-Raft / 新 WAL / 4 MiB 数据日志）以本节为准。
+
+### 13.1 目标拓扑与依赖方向
+
+```mermaid
+flowchart TB
+  OSD["OSD 进程"] --> GM["RaftGroupManager"]
+  GM --> G1["RaftGroup META/0 (Leader)"]
+  GM --> G2["RaftGroup DATA/1 (Follower)"]
+  GM --> G3["RaftGroup DATA/2"]
+  G1 --> C["Raft Core (同一套逻辑)"]
+  G2 --> C
+  G3 --> C
+  C --> SM1["Meta StateMachine"]
+  C --> SM2["Data StateMachine"]
+  C --> ST["WAL / HardState / Snapshot 存储"]
+  C --> NET["共享：gRPC Server / 线程池 / BufferPool / 定时器"]
+```
+
+- **一套 Core**：`RaftNode` 保持为共识核心；`RaftGroupManager` 持有 `GroupId → RaftGroup/Context` 映射，
+  为每个 Group 实例化独立的 `RaftNode` 逻辑状态（Term/Vote/Leader/Log/Commit/LastApplied/Next/Match/WAL/HardState/Snapshot/Apply Queue/Membership）。
+- **进程级共享**：gRPC Server（按 GroupId 路由）、网络连接、线程池、BufferPool、定时器、资源管理共享；
+  **共识状态不共享**。
+- **路由**：`GroupId{type, id}`，如 `META/0`、`DATA/N`；未知 GroupId 明确拒绝，不回落默认组。
+
+### 13.2 关键类型（design-level）
+
+| 类型 | 关键字段 / 方法（语义） | 说明 |
+| --- | --- | --- |
+| `GroupId` | `uint32_t type; uint64_t id;` | META / DATA 等类型 + 实例编号；映射/比较/哈希。 |
+| `LogEntry` | `index / term / EntryType / encoding_version / std::vector<uint8_t> payload` | 二进制 payload；0 字节可用；`EntryType` 区分业务/NoOp/成员/快照边界。 |
+| `HardState` | `current_term / voted_for / commit_index` | 独立原子保存（写临时文件 + fsync + rename）。 |
+| `IStateMachine` | `Apply(index, term, span<const uint8_t>)`、`SaveSnapshot(ISnapshotWriter&)`、`LoadSnapshot(ISnapshotReader&)`、`LastAppliedIndex()` | 纯执行机器；业务状态只在这里。 |
+| `IRaftStorage` | `Append(entries)`、`SyncThrough(index)`、`SaveHardState(state)`、`ReadRange(first, byte_budget)`、`TruncateSuffix(first_invalid)`、`CompactPrefix(safe_index)` | 新 WAL 语义（取代全量日志重写）；见 §15。 |
+| `RaftGroupManager` | `GetOrCreate(group_id)`、`Route(group_id)`、`Start/Stop` | 多 Group 生命周期与路由；未知 GroupId 拒绝。 |
+| `ISnapshotStorage` | 目录/发布/校验/保留 | 保留现状，支持按 Group 隔离目录。 |
+
+### 13.3 五段成功边界落点
+
+| 段 | 归属 | 落点 |
+| --- | --- | --- |
+| 网络发送 | Transport | RPC 发出，不代表成功。 |
+| 日志持久化 | `IRaftStorage.Append/SyncThrough` | 持久化确认后才可复制/提交。 |
+| Raft Commit | Core | 多数派 + 当前任期规则，推进 `commitIndex`。 |
+| StateMachine Apply | Core 调度 + `IStateMachine` 执行 | 同组严格按 Index 有序、无空洞。 |
+| 业务持久化完成 | 业务状态机/应用层 | 业务确认由状态机结果决定；Core 不冒充。 |
+
+### 13.4 与现有代码与目录的映射（修改清单）
+
+| 类别 | 路径 | 处理 |
+| --- | --- | --- |
+| 拆分后的 Core 目录 | `modules/raft/core/`、`election/`、`replication/`、`log/`、`proposal/`、`apply/`、`snapshot/`、`transport/`、`state_machine/`、`storage/` | 继续收敛为纯共识；新增 `group/`（GroupManager）与二进制日志/增量 WAL 相关实现。 |
+| 去业务化 | `core/raft_node.h`、`core/raft_node.cpp`、`proposal/raft_proposal.cpp`、`snapshot/raft_snapshot.cpp`、`transport/raft_transport.cpp` | 移除 Metadata 前置声明/访问器、`ProposeMetadata`、`MetadataServiceImpl` 注册、`dynamic_cast<MetadataStateMachine>`；改为 `IStateMachine` + 通用 payload + 快照接口。 |
+| 应用装配 | `modules/raft/metadata_app/` | 选择 Meta 状态机、注册 Metadata RPC、编解码/幂等/校验/结果解释。 |
+| 存储 | `modules/raft/storage/` | 新增按字节分段 WAL + 索引映射 + 原子 HardState；`IRaftStorage` 语义扩展。 |
+| 日志类型 | `modules/raft/common/` | `LogEntry` 二进制 payload 与 `encoding_version`；单条上限 / 批量预算配置单一来源。 |
+| 组管理 | `modules/raft/group/`（新增） | `RaftGroupManager`、`GroupId` 路由、按组资源命名空间。 |
+| 构建 | `CMakeLists.txt`、`tests/CMakeLists.txt` | `raft_core` 纯共识；`metadata_runtime` 单向链接；新增 `test_raft_core_standalone`、多组隔离测试 target。 |
+| 测试 | `tests/test_raft_core_standalone.cpp`、`tests/test_raft_multi_group.cpp`、`tests/test_raft_wal.cpp`、`tests/test_raft_replication_concurrency.cpp`、`tests/test_raft_snapshot_recovery.cpp`、`tests/test_raft_membership.cpp`、`tests/test_raft_mock_meta_data.cpp` | 按 10 阶段验收增量补充。 |
+
+**最小化变更约束**：优先改 `.cpp`；仅在接口/类型/契约变化时改 `.h` 并说明影响范围；
+不修改业务逻辑、协议语义、公共 API 行为、类名/函数名/命名空间；不删除测试、不跳过失败测试。
+
+---
+
+## 14. 二进制日志协议与统一大小限制（阶段 2）
+
+### 14.1 `LogEntry` 二进制化
+
+- `payload` 改为 `std::vector<uint8_t>`；新增 `encoding_version`（记录协议/编码版本）。
+- 支持 0 字节、非法 UTF-8、任意二进制；禁止任何“文本 / UTF-8 假设”的校验路径。
+- `EntryType` 显式区分：业务条目、NoOp、成员变更、快照边界标记；内部条目不得进入业务 Apply 计数。
+
+### 14.2 两层独立限制与单一来源
+
+| 限制 | 语义 | 默认值（基准） | 备注 |
+| --- | --- | --- | --- |
+| 单条日志上限 | 单个 `LogEntry` payload 的硬上限 | 4 MiB | 超过即拒绝提案，返回明确错误。 |
+| AppendEntries 批量预算 | 一次复制请求可携带的日志总字节预算 | 单独配置，不复用单条上限 | 控制在途消息大小与内存。 |
+
+- 所有大小限制（gRPC max message、RDMA buffer、配置、Core 准入）必须引用**同一来源**（同一个 config/常量），
+  禁止多处硬编码。
+- 不同 Group 可配置不同阈值；阈值随 Group 配置持久化/校验。
+
+### 14.3 边界用例矩阵（验收）
+
+| 输入 | 期望 |
+| --- | --- |
+| 0 字节 payload | 接受并正确复制/应用。 |
+| 非法 UTF-8 字节序列 | 接受并原样复制/应用，不做解码。 |
+| 恰好 4 MiB | 接受。 |
+| 4 MiB + 1 | 按单条上限拒绝（明确错误，不截断）。 |
+| 10 MiB | 按超限拒绝（明确错误）。 |
+
+---
+
+## 15. WAL 与 HardState 持久化重构（阶段 3）
+
+### 15.1 存储接口语义
+
+| 方法 | 语义 |
+| --- | --- |
+| `Append(entries)` | 追加日志帧到当前段；不自动改写全量日志。 |
+| `SyncThrough(index)` | 持久化确认到指定 index（fsync 语义）。 |
+| `SaveHardState(state)` | 原子保存 `current_term / voted_for / commit_index`。 |
+| `ReadRange(first, byte_budget)` | 按 index 起、受字节预算约束读取条目。 |
+| `TruncateSuffix(first_invalid)` | 截断 `>= first_invalid` 的尾部（冲突回退）。 |
+| `CompactPrefix(safe_index)` | 仅在满足快照安全条件时压缩前缀。 |
+
+### 15.2 物理布局与索引映射
+
+- WAL 按**字节分段**（segment rollover 由字节阈值触发）；段内单帧校验（长度 + CRC）。
+- 维护 `Index → (segment_id, offset)` 映射；索引失效/损坏时降级为扫描恢复并明确日志。
+- HardState 独立于日志**原子保存**；禁止“全量日志重写”。
+- 部分写入（torn write）可识别并截断到最后一个完整帧。
+
+### 15.3 安全约束
+
+- 未满足快照安全条件（快照已持久化且覆盖到该 index）时，**不得** `CompactPrefix` 或删除 WAL。
+- 失败分类：CRC 失败 / 索引失效 / 段缺失 / HardState 与日志不一致，均须明确报错，不得静默吞掉。
+
+---
+
+## 16. 复制并发、Commit 与 Apply（阶段 4）
+
+- **并行复制**：每个 Follower 独立复制状态机；不同 Follower 之间并行，互不阻塞。
+- **有界在途**：每 Peer 一个 `max_inflight_entries / max_inflight_bytes` 窗口；超出预算不发送新批。
+- **乱序 / 旧 Term 防护**：`nextIndex / matchIndex` 只增不减（除非确定冲突回退）；旧 Term 或乱序响应不得跨缺口推进
+  `commitIndex`；重复响应幂等。
+- **提交规则**：仅当前任期条目可按 Raft 规则推进 `commitIndex`；旧任期条目只能间接提交。
+- **有序 Apply**：同 Group 严格按 Index 递增、无空洞；内部条目（NoOp/成员/快照边界）与业务条目共享顺序，
+  但内部条目不进入业务 Apply。
+- **调度独立**：心跳与选举独立定时器，不被大日志复制阻塞。
+
+---
+
+## 17. Multi-Raft 与 Group 隔离（阶段 5）
+
+### 17.1 Group 注册与路由
+
+- `RaftGroupManager` 维护 `GroupId → GroupContext`；`GroupContext` 持有该 Group 专属的
+  全部共识状态与存储命名空间（目录按 GroupId 隔离）。
+- 路由层收到请求先解析 `GroupId`：命中则分派，未知则**明确拒绝**（`GroupNotFound`），不回落默认组。
+
+### 17.2 隔离清单
+
+| 维度 | 隔离方式 |
+| --- | --- |
+| Term / Vote / Leader | 每 Group 独立成员变量，无共享。 |
+| 日志 / Commit / LastApplied / Next / Match | 每 Group 独立状态与数据结构。 |
+| WAL / HardState / Snapshot | 每 Group 独立目录与文件。 |
+| Apply Queue / Membership | 每 Group 独立队列与配置。 |
+| 进程级资源 | 共享但不得承载共识状态；按 Group 打标签以便诊断。 |
+
+### 17.3 隔离验收
+
+- A 组故障注入（失联 / 延迟 / 拒绝）下，B 组 commit 与 apply 不受影响。
+- 同一 OSD 在 A 组为 Leader、B 组为 Follower 时互不干扰。
+- 未知 GroupId 请求全部被拒绝。
+
+---
+
+## 18. Snapshot、Membership 与 Meta/Data 装配（阶段 6–9）
+
+### 18.1 Snapshot 恢复与日志压缩（阶段 6）
+
+- 快照走通用 `ISnapshotWriter / ISnapshotReader`；快照元数据记录覆盖的 `index / term`。
+- 重启恢复顺序：**先加载快照 → 再从快照覆盖点之后的 WAL 衔接 Apply**。
+- 典型衔接：Snapshot 覆盖到 1000，重启后从 WAL 1001、1002、1003 起 Apply 到 1003，不跳号、不重放 1001 之前。
+- 不得用历史 `LastApplied` 冒充已恢复内存状态；未满足安全条件时拒绝压缩 / 删除 WAL。
+
+### 18.2 Membership（阶段 7）
+
+- `AddNode / RemoveNode`、落后节点追赶、快照传输、成员配置持久化。
+- 采用 Joint Consensus 或等价安全协议；成员变更属于 Raft Core，不交给 PG / OSD 业务层。
+- 变更期间不丢已提交数据；只允许一个成员变更进行中（或按协议约束）；新节点可通过日志 / 快照追赶到一致状态。
+
+### 18.3 Meta / Data 通用装配与 Mock 验证（阶段 8）
+
+- Meta 与 Data 复用同一套 Raft Core；用 `MockMetadataStateMachine` 与 `MockDataStateMachine`
+  证明多 Group 可扩展接入，且隔离运行。
+- 验证 `IStateMachine` / `IRaftStorage` / 快照 / Application 装配接口可用；本次**不接**真实 Metadata DB / ChunkStore。
+- 新增业务不得修改 Raft Core；Core 中不得出现业务分支。
+
+### 18.4 全量验收、性能与旧路径清理（阶段 9）
+
+- 全量回归（包括阶段 0 基线对照）、性能基准、恢复测试、故障注入、隔离测试。
+- 清理或标记旧路径（旧 `MetadataServiceImpl` 注册、旧 `ProposeMetadata`、旧全量日志重写等）。
+- 无残留死代码或绕过新 Core 的路径；全量测试通过。
+
+---
+
+## 19. 扩展阶段与任务映射
+
+| 阶段 | 核心任务（对应 `tasks.md` Phase 10–18） | 关键验收 |
+| --- | --- | --- |
+| 0 | Phase 10：基线、耦合点、测试基线 | SC-08、SC-16 |
+| 1 | Phase 11：去业务化 + 通用接口 | SC-01、SC-09 |
+| 2 | Phase 12：二进制日志与大小限制 | SC-09 |
+| 3 | Phase 13：WAL + HardState | SC-10 |
+| 4 | Phase 14：复制并发 / Commit / Apply | SC-11 |
+| 5 | Phase 15：GroupManager 与 Group 隔离 | SC-12 |
+| 6 | Phase 16：Snapshot / 恢复 / 压缩 | SC-13 |
+| 7 | Phase 17：Membership | SC-14 |
+| 8 | Phase 18：Meta/Data Mock 装配 | SC-15 |
+| 9 | Phase 19：全量验收与清理 | SC-16 |
+
+## 20. 宪章核对（扩展范围）
+
+- 原则 VI（共用 Raft Core 与组间隔离）：§13、§17 的隔离清单与验收。
+- 原则 VII（一致写入与分阶段确认）：§13.3 五段成功边界；Core 只到 Commit + 调度 Apply。
+- 原则 VIII（模块职责与资源所有权）：进程级资源共享、按 Group 命名空间、资源上下界。
+- 原则 IX（当前 Feature 授权）：本次 10 阶段范围已在 `spec.md` 明确授权并替换旧单组限制。
+- 持久化与恢复（原则 II–IV）：§15、§18.1 的 WAL 语义、原子 HardState、快照衔接与拒绝条件。
