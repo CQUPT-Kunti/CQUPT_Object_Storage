@@ -769,18 +769,18 @@ flowchart TB
 
 ## 19. 扩展阶段与任务映射
 
-| 阶段 | 核心任务（对应 `tasks.md` Phase 10–18） | 关键验收 |
+| 阶段 | 核心任务（对应 `tasks.md` 同名阶段） | 关键验收 |
 | --- | --- | --- |
-| 0 | Phase 10：基线、耦合点、测试基线 | SC-08、SC-16 |
-| 1 | Phase 11：去业务化 + 通用接口 | SC-01、SC-09 |
-| 2 | Phase 12：二进制日志与大小限制 | SC-09 |
-| 3 | Phase 13：WAL + HardState | SC-10 |
-| 4 | Phase 14：复制并发 / Commit / Apply | SC-11 |
-| 5 | Phase 15：GroupManager 与 Group 隔离 | SC-12 |
-| 6 | Phase 16：Snapshot / 恢复 / 压缩 | SC-13 |
-| 7 | Phase 17：Membership | SC-14 |
-| 8 | Phase 18：Meta/Data Mock 装配 | SC-15 |
-| 9 | Phase 19：全量验收与清理 | SC-16 |
+| 0 | 阶段 0 / T001–T003：基线、耦合点、测试基线 | SC-08、SC-16 |
+| 1 | 阶段 1 / T004–T007：去业务化 + 通用接口 + 独立测试 | SC-01、SC-09 |
+| 2 | 阶段 2 / T008–T009：二进制日志与大小限制 | SC-09 |
+| 3 | 阶段 3 / T010–T011：WAL + HardState | SC-10 |
+| 4 | 阶段 4 / T012–T013：复制并发 / Commit / Apply | SC-11 |
+| 5 | 阶段 5 / T014–T015：GroupManager 与 Group 隔离 | SC-12 |
+| 6 | 阶段 6 / T016–T017：Snapshot / 恢复 / 压缩 | SC-13 |
+| 7 | 阶段 7 / T018–T019：Membership | SC-14 |
+| 8 | 阶段 8 / T020–T021：Meta/Data Mock 装配 | SC-15 |
+| 9 | 阶段 9 / T022–T024：全量验收、性能与清理 | SC-16 |
 
 ## 20. 宪章核对（扩展范围）
 
