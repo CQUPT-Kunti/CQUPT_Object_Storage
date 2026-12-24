@@ -61,6 +61,12 @@ namespace raftdemo
       snapshot_config_.snapshot_dir = DefaultSnapshotDir(config_.node_id);
     }
 
+    const std::string limits_error = ValidateRaftLimits(config_.limits);
+    if (!limits_error.empty())
+    {
+      throw std::invalid_argument("invalid raft limits: " + limits_error);
+    }
+
     ValidateNodeIdentity();
 
     storage_ = CreateFileRaftStorage(config_.data_dir);
@@ -92,9 +98,11 @@ namespace raftdemo
       log_ = std::move(persistent_state.log);
       if (log_.empty())
       {
-        log_.push_back(LogRecord{0, 0, "bootstrap"});
+        log_.push_back(LogEntry{0, 0, LogEntryType::kNoOp,
+                                   kLogEntryEncodingVersion, {}});
       }
-      else if (log_.front().index > 0 && log_.front().command == kSnapshotMarkerCommand)
+      else if (log_.front().index > 0 &&
+               log_.front().entry_type == LogEntryType::kSnapshotMarker)
       {
         last_snapshot_index_ = log_.front().index;
         last_snapshot_term_ = log_.front().term;
@@ -119,7 +127,8 @@ namespace raftdemo
     }
     else
     {
-      log_.push_back(LogRecord{0, 0, "bootstrap"});
+      log_.push_back(LogEntry{0, 0, LogEntryType::kNoOp,
+                                   kLogEntryEncodingVersion, {}});
     }
 
     if (snapshot_config_.enabled && snapshot_config_.load_on_startup)

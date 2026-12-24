@@ -30,8 +30,6 @@ namespace raftdemo
 
     constexpr std::uint32_t kMetaMagic = 0x53504D32U; // "SPM2"
     constexpr std::uint32_t kMetaVersion = 2U;
-    constexpr std::uint32_t kLegacyMetaMagic = 0x53504D31U; // "SPM1"
-    constexpr std::uint32_t kLegacyMetaVersion = 1U;
     constexpr const char *kSnapshotDataFileName = "data.bin";
     constexpr const char *kSnapshotMetaFileName = "__raft_snapshot_meta";
     constexpr const char *kSnapshotPrefix = "snapshot_";
@@ -896,18 +894,6 @@ namespace raftdemo
         continue;
       }
 
-      // Backward compatibility with the old flat snapshot_<...>.bin/.meta
-      // layout. These snapshots do not have checksums, but can still be loaded.
-      if (entry.is_regular_file() && entry.path().extension() == ".meta")
-      {
-        if (!ReadLegacyFlatSnapshot(entry.path(), &meta, &local_error))
-        {
-          out->validation_issues.push_back(
-              SnapshotValidationIssue{entry.path().string(), local_error});
-          continue;
-        }
-        out->snapshots.push_back(std::move(meta));
-      }
     }
 
     std::sort(out->snapshots.begin(), out->snapshots.end(), [](const SnapshotMeta &a, const SnapshotMeta &b)
@@ -1271,66 +1257,6 @@ namespace raftdemo
     out_meta->last_included_term = last_included_term;
     out_meta->created_unix_ms = created_unix_ms;
     out_meta->data_checksum = checksum;
-    return true;
-  }
-
-  bool FileSnapshotStorage::ReadLegacyFlatSnapshot(const std::filesystem::path &meta_path,
-                                                   SnapshotMeta *out_meta,
-                                                   std::string *error)
-  {
-    if (out_meta == nullptr)
-    {
-      if (error != nullptr)
-      {
-        *error = "snapshot meta output must not be null";
-      }
-      return false;
-    }
-
-    std::ifstream in(meta_path, std::ios::binary);
-    if (!in.is_open())
-    {
-      if (error != nullptr)
-      {
-        *error = "open legacy snapshot meta failed";
-      }
-      return false;
-    }
-
-    std::uint32_t magic = 0;
-    std::uint32_t version = 0;
-    if (!ReadPod(in, &magic, error) ||
-        !ReadPod(in, &version, error) ||
-        !ReadPod(in, &out_meta->created_unix_ms, error) ||
-        !ReadPod(in, &out_meta->last_included_index, error) ||
-        !ReadPod(in, &out_meta->last_included_term, error))
-    {
-      return false;
-    }
-
-    if (magic != kLegacyMetaMagic || version != kLegacyMetaVersion)
-    {
-      if (error != nullptr)
-      {
-        *error = "invalid legacy snapshot meta header";
-      }
-      return false;
-    }
-
-    const std::filesystem::path data_path = meta_path.parent_path() / (meta_path.stem().string() + ".bin");
-    std::error_code ec;
-    if (!std::filesystem::exists(data_path, ec) || ec)
-    {
-      if (error != nullptr)
-      {
-        *error = "legacy snapshot data missing";
-      }
-      return false;
-    }
-    out_meta->snapshot_dir.clear();
-    out_meta->snapshot_path = data_path.string();
-    out_meta->meta_path = meta_path.string();
-    out_meta->data_checksum = 0;
     return true;
   }
 

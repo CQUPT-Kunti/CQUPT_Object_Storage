@@ -108,8 +108,25 @@ namespace raftdemo
       return;
     }
 
+    // 先校验整批条目的协议版本与类型，避免部分写入后才发现非法条目。
+    for (int req_idx = 0; req_idx < request.entries_size(); ++req_idx)
+    {
+      const auto &req_entry = request.entries(req_idx);
+      if (!IsKnownLogEntryType(req_entry.entry_type()) ||
+          !IsSupportedLogEntryEncoding(req_entry.encoding_version()))
+      {
+        Log(NodeTag(config_.node_id),
+            "reject append entries with unsupported entry_type or encoding_version, index=",
+            req_entry.index(), ", entry_type=", req_entry.entry_type(),
+            ", encoding_version=", req_entry.encoding_version());
+        response->set_term(current_term_);
+        response->set_success(false);
+        return;
+      }
+    }
+
     bool log_changed = false;
-    std::optional<std::vector<LogRecord>> old_log;
+    std::optional<std::vector<LogEntry>> old_log;
     std::uint64_t match_index = request.prev_log_index();
 
     for (int req_idx = 0; req_idx < request.entries_size(); ++req_idx)
@@ -151,7 +168,14 @@ namespace raftdemo
       {
         old_log = log_;
       }
-      log_.push_back(LogRecord{req_entry.index(), req_entry.term(), req_entry.command()});
+      LogEntry appended_entry;
+      appended_entry.index = req_entry.index();
+      appended_entry.term = req_entry.term();
+      appended_entry.entry_type = static_cast<LogEntryType>(req_entry.entry_type());
+      appended_entry.encoding_version = req_entry.encoding_version();
+      appended_entry.payload.assign(req_entry.payload().begin(),
+                                    req_entry.payload().end());
+      log_.push_back(std::move(appended_entry));
       log_changed = true;
       match_index = req_entry.index();
     }

@@ -166,7 +166,10 @@ namespace clusterdemo
         std::optional<std::uint64_t> snapshot_log_threshold;
         std::optional<std::uint64_t> snapshot_interval_ms;
         std::optional<std::uint64_t> snapshot_max_snapshot_count;
-        std::optional<std::uint64_t> proposal_max_command_bytes;
+        // 单条日志 payload 上限。
+        std::optional<std::uint64_t> max_entry_bytes;
+        // AppendEntries 单次复制请求的日志批量字节预算（独立于单条日志上限）。
+        std::optional<std::uint64_t> append_entries_max_bytes;
     };
 
     struct ViewNodeConfig

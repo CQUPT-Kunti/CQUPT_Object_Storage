@@ -614,11 +614,17 @@ namespace
             node_config.election_timeout_max = std::chrono::milliseconds(
                 *config.raft_runtime.election_timeout_max_ms);
         }
-        if (config.raft_runtime.proposal_max_command_bytes.has_value())
+        if (config.raft_runtime.max_entry_bytes.has_value())
         {
-            node_config.proposal_limits.max_command_bytes =
+            node_config.limits.max_entry_bytes =
                 static_cast<std::size_t>(
-                    *config.raft_runtime.proposal_max_command_bytes);
+                    *config.raft_runtime.max_entry_bytes);
+        }
+        if (config.raft_runtime.append_entries_max_bytes.has_value())
+        {
+            node_config.limits.max_append_entries_bytes =
+                static_cast<std::size_t>(
+                    *config.raft_runtime.append_entries_max_bytes);
         }
 
         // cluster config 里的 heartbeat_interval_ms 用于 ViewNode / StorageNode

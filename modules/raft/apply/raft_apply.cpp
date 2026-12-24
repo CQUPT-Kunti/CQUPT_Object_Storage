@@ -36,7 +36,8 @@ namespace raftdemo
     {
       std::uint64_t apply_index = 0;
       std::uint64_t apply_term = 0;
-      std::string command_data;
+      std::vector<std::uint8_t> payload;
+      LogEntryType entry_type = LogEntryType::kBusiness;
       IStateMachine *state_machine = nullptr;
 
       {
@@ -66,7 +67,7 @@ namespace raftdemo
           return {false, oss.str()};
         }
 
-        const LogRecord *record = LogAtIndexLocked(apply_index);
+        const LogEntry *record = LogAtIndexLocked(apply_index);
         if (record == nullptr)
         {
           std::ostringstream oss;
@@ -79,23 +80,51 @@ namespace raftdemo
           return {false, oss.str()};
         }
 
-        command_data = record->command;
+        payload = record->payload;
+        entry_type = record->entry_type;
         apply_term = record->term;
         state_machine = state_machine_.get();
       }
 
       ApplyResult result;
-      if (IsAtomicBatchPromotionCommand(command_data))
+      switch (entry_type)
       {
-        result = ApplyAtomicBatchPromotionCommand(apply_index, command_data);
-      }
-      else
+      case LogEntryType::kBusiness:
       {
         if (state_machine == nullptr)
         {
           return {false, "state machine is null"};
         }
-        result = state_machine->Apply(apply_index, apply_term, command_data);
+        result = state_machine->Apply(
+            apply_index, apply_term,
+            std::span<const std::uint8_t>(payload.data(), payload.size()));
+        break;
+      }
+      case LogEntryType::kMembership:
+      {
+        result = ApplyAtomicBatchPromotionCommand(apply_index, payload);
+        if (result.Ok && state_machine != nullptr)
+        {
+          state_machine->OnInternalEntryApplied(apply_index, apply_term);
+        }
+        break;
+      }
+      case LogEntryType::kNoOp:
+      case LogEntryType::kSnapshotMarker:
+      {
+        // 内部条目不进入业务 Apply：只推进状态机已应用边界。
+        result = {true, "internal entry applied"};
+        if (state_machine != nullptr)
+        {
+          state_machine->OnInternalEntryApplied(apply_index, apply_term);
+        }
+        break;
+      }
+      default:
+      {
+        result = {false, "unknown log entry type"};
+        break;
+      }
       }
       if (!result.Ok)
       {

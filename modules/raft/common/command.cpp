@@ -4,17 +4,18 @@ namespace raftdemo
 {
     bool Command::IsValid() const
     {
-        return !payload.empty();
+        // 0 字节与任意二进制内容均为合法载荷；大小限制统一由 Core 的 RaftLimits 校验。
+        return true;
     }
 
-    std::string Command::Serialize() const
+    std::vector<std::uint8_t> Command::Serialize() const
     {
         return payload;
     }
 
-    bool Command::Deserialize(const std::string &data, Command *out)
+    bool Command::Deserialize(const std::vector<std::uint8_t> &data, Command *out)
     {
-        if (out == nullptr || data.empty())
+        if (out == nullptr)
         {
             return false;
         }

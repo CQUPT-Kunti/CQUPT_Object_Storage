@@ -20,6 +20,7 @@
 #include "raft.grpc.pb.h"
 #include "raft/common/command.h"
 #include "raft/common/config.h"
+#include "raft/common/log_entry.h"
 #include "raft/runtime/min_heap_timer.h"
 #include "raft/common/propose.h"
 #include "raft/storage/raft_storage.h"
@@ -38,13 +39,6 @@ namespace raftdemo
     kFollower,
     kCandidate,
     kLeader,
-  };
-
-  struct LogRecord
-  {
-    std::uint64_t index;
-    std::uint64_t term;
-    std::string command;
   };
 
   struct PeerReplicationStatus
@@ -340,7 +334,7 @@ namespace raftdemo
     std::uint64_t LastLogTermLocked() const;
     bool HasLogAtIndexLocked(std::uint64_t index) const;
     std::size_t LogOffsetLocked(std::uint64_t index) const;
-    const LogRecord *LogAtIndexLocked(std::uint64_t index) const;
+    const LogEntry *LogAtIndexLocked(std::uint64_t index) const;
     std::uint64_t TermAtIndexLocked(std::uint64_t index) const;
     std::uint64_t FirstIndexOfTermLocked(std::uint64_t term) const;
     void CompactLogPrefixLocked(std::uint64_t last_included_index,
@@ -363,7 +357,8 @@ namespace raftdemo
     static const char *RoleName(Role role);
 
     bool ValidateCommandUnlocked(const Command &command, std::string *reason) const;
-    std::uint64_t AppendLocalLogUnlocked(const std::string &command_data);
+    std::uint64_t AppendLocalLogUnlocked(std::vector<std::uint8_t> payload,
+                                         LogEntryType entry_type);
     ReplicationOutcome ReplicateLogEntryToMajority(std::uint64_t log_index);
     ReplicationOutcome ReplicateLogEntryToMajority(
         std::uint64_t log_index,
@@ -373,8 +368,9 @@ namespace raftdemo
     bool PersistStateLocked(std::string *reason);
     bool ProposeNoOpEntry();
     bool IsAtomicBatchPromotionCommand(const std::string &command_data) const;
-    ApplyResult ApplyAtomicBatchPromotionCommand(std::uint64_t apply_index,
-                                                 const std::string &command_data);
+    ApplyResult ApplyAtomicBatchPromotionCommand(
+        std::uint64_t apply_index,
+        const std::vector<std::uint8_t> &payload);
     std::string BuildAtomicBatchPromotionCommandLocked(
         const std::vector<AtomicBatchPromotionTarget> &targets) const;
     bool ParseAtomicBatchPromotionCommand(
@@ -426,7 +422,7 @@ namespace raftdemo
     int voted_for_{-1};
     int leader_id_{-1};
 
-    std::vector<LogRecord> log_;
+    std::vector<LogEntry> log_;
     std::uint64_t commit_index_{0};
     std::uint64_t last_applied_{0};
 

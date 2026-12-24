@@ -32,7 +32,12 @@ namespace raftdemo
   {
     service_ = std::make_unique<RaftServiceImpl>(*this);
 
+    const int grpc_message_limit =
+        ResolveRaftGrpcMessageLimitBytes(config_.limits);
+
     grpc::ServerBuilder builder;
+    builder.SetMaxReceiveMessageSize(grpc_message_limit);
+    builder.SetMaxSendMessageSize(grpc_message_limit);
     builder.AddListeningPort(config_.address, grpc::InsecureServerCredentials());
     builder.RegisterService(service_.get());
     RegisterApplicationServices(builder);
@@ -185,7 +190,13 @@ namespace raftdemo
     auto client = std::make_unique<PeerClient>();
     client->peer_id = peer.node_id;
     client->address = peer.address;
-    client->channel = grpc::CreateChannel(peer.address, grpc::InsecureChannelCredentials());
+    grpc::ChannelArguments channel_args;
+    const int grpc_message_limit =
+        ResolveRaftGrpcMessageLimitBytes(config_.limits);
+    channel_args.SetMaxReceiveMessageSize(grpc_message_limit);
+    channel_args.SetMaxSendMessageSize(grpc_message_limit);
+    client->channel = grpc::CreateCustomChannel(
+        peer.address, grpc::InsecureChannelCredentials(), channel_args);
     client->stub = raft::RaftService::NewStub(client->channel);
     clients_[peer.node_id] = std::move(client);
   }

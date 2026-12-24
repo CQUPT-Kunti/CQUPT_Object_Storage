@@ -19,15 +19,13 @@ struct SnapshotMeta {
   std::string meta_path;
 
   // Snapshot directory path, for example snapshot_00000000000000000120.
-  // Older flat-file snapshots leave this empty.
   std::string snapshot_dir;
 
   std::uint64_t last_included_index{0};
   std::uint64_t last_included_term{0};
   std::uint64_t created_unix_ms{0};
 
-  // Checksum of snapshot_path. A zero value is allowed only for legacy flat
-  // snapshots that did not record checksums.
+  // Checksum of snapshot_path.
   std::uint32_t data_checksum{0};
 };
 
@@ -121,10 +119,6 @@ class FileSnapshotStorage final : public ISnapshotStorage {
   bool ReadDirectorySnapshot(const std::filesystem::path& snapshot_dir,
                              SnapshotMeta* out_meta,
                              std::string* error);
-
-  bool ReadLegacyFlatSnapshot(const std::filesystem::path& meta_path,
-                              SnapshotMeta* out_meta,
-                              std::string* error);
 
   bool ValidateFormatIfConfigured(const std::filesystem::path& data_path,
                                   std::uint64_t expected_index,

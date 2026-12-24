@@ -249,7 +249,8 @@ namespace raftdemo
       std::shared_ptr<MetadataProposalTracker> tracker)
   {
     Command command;
-    command.payload = metadata_command_data;
+    command.payload.assign(metadata_command_data.begin(),
+                           metadata_command_data.end());
     const ProposeResult result = RaftNode::Propose(command);
     CompleteMetadataProposal(request_id, tracker, tracker->fingerprint, result);
   }

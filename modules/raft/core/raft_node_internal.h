@@ -19,10 +19,8 @@ namespace raftdemo
 {
   namespace raft_internal
   {
-    inline constexpr const char *kInternalNoOpCommand = "__raft_internal_noop__";
     inline constexpr const char *kInternalAtomicBatchPromotionCommandPrefix =
         "__raft_internal_atomic_batch_promote_v1__";
-    inline constexpr const char *kSnapshotMarkerCommand = "snapshot";
     inline constexpr const char *kIdentityFileName = "node_identity.txt";
     inline constexpr const char *kStructuredIdentityFileName = "node.identity";
 

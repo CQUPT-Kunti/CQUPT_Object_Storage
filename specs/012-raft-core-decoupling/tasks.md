@@ -34,8 +34,8 @@ description: "Raft Core 10 阶段重构的有序实施任务"
 
 ## 阶段 2：二进制日志协议与统一大小限制
 
-- [ ] T008 `LogEntry` 改二进制 payload（0 字节 / 非法 UTF-8 / 任意字节），加 `encoding_version`，`EntryType` 显式区分。依赖：T004。完成：0B / 非法 UTF-8 / 4MiB 通过，4MiB+1 按单条上限拒绝，10MiB 超限拒绝。需求：FR-005、SC-09。
-- [ ] T009 单条日志上限与 AppendEntries 批量预算是两个独立限制；gRPC / RDMA / 配置 / Core 准入单一来源；不同 Group 阈值可配。依赖：T008。完成：仓库内无多处硬编码限制。需求：FR-005、NFR-004。
+- [x] T008 `LogEntry` 改二进制 payload（0 字节 / 非法 UTF-8 / 任意字节），加 `encoding_version`，`EntryType` 显式区分。依赖：T004。完成：0B / 非法 UTF-8 / 4MiB 通过，4MiB+1 按单条上限拒绝，10MiB 超限拒绝。需求：FR-005、SC-09。
+- [x] T009 单条日志上限与 AppendEntries 批量预算是两个独立限制；gRPC / RDMA / 配置 / Core 准入单一来源；不同 Group 阈值可配。依赖：T008。完成：仓库内无多处硬编码限制。需求：FR-005、NFR-004。
 
 ---
 

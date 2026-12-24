@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "raft/common/limits.h"
+
 namespace raftdemo
 {
 
@@ -13,11 +15,6 @@ namespace raftdemo
   {
     int node_id;
     std::string address;
-  };
-
-  struct ProposalLimits
-  {
-    std::size_t max_command_bytes{1024 * 1024};
   };
 
   struct NodeConfig
@@ -34,8 +31,9 @@ namespace raftdemo
     // Raft 硬状态和日志持久化目录。
     std::string data_dir;
 
-    // 业务命令大小限制。
-    ProposalLimits proposal_limits;
+    // 单条日志上限、AppendEntries 批量预算与 gRPC 消息上限的唯一配置来源。
+    // 每个 Group 各自持有一份 NodeConfig，因此不同 Group 可配置不同阈值。
+    RaftLimits limits;
   };
 
   struct snapshotConfig

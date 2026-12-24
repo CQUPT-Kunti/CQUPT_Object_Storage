@@ -1400,8 +1400,10 @@ namespace clusterdemo
                 OptionalUnsignedField(section, "snapshot_interval_ms");
             runtime.snapshot_max_snapshot_count =
                 OptionalUnsignedField(section, "snapshot_max_snapshot_count");
-            runtime.proposal_max_command_bytes =
-                OptionalUnsignedField(section, "proposal_max_command_bytes");
+            runtime.max_entry_bytes =
+                OptionalUnsignedField(section, "max_entry_bytes");
+            runtime.append_entries_max_bytes =
+                OptionalUnsignedField(section, "append_entries_max_bytes");
             return runtime;
         }
 
@@ -3028,8 +3030,10 @@ namespace clusterdemo
                                             config.raft_runtime.snapshot_interval_ms, &first);
             AppendOptionalJsonUnsignedField(&section, "snapshot_max_snapshot_count",
                                             config.raft_runtime.snapshot_max_snapshot_count, &first);
-            AppendOptionalJsonUnsignedField(&section, "proposal_max_command_bytes",
-                                            config.raft_runtime.proposal_max_command_bytes, &first);
+            AppendOptionalJsonUnsignedField(&section, "max_entry_bytes",
+                                            config.raft_runtime.max_entry_bytes, &first);
+            AppendOptionalJsonUnsignedField(&section, "append_entries_max_bytes",
+                                            config.raft_runtime.append_entries_max_bytes, &first);
             if (!first)
             {
                 oss << ",\n  \"raft\": {\n" << section.str() << "\n  }";

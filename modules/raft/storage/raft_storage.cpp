@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "raft/common/limits.h"
 #include "raft/core/raft_node.h"
 
 #if defined(_WIN32)
@@ -41,17 +42,13 @@ namespace raftdemo
   namespace
   {
 
-    constexpr std::uint32_t kLegacyFileMagic = 0x52465431U; // "RFT1"
-    constexpr std::uint32_t kLegacyFileVersion = 2U;
-    constexpr const char *kLegacyStateFileName = "raft_state.bin";
-
     constexpr std::uint32_t kMetaMagic = 0x524D5441U; // "RMTA"
     constexpr std::uint32_t kMetaVersion = 1U;
     constexpr const char *kMetaFileName = "meta.bin";
     constexpr const char *kMetaTempFileName = "meta.bin.tmp";
 
     constexpr std::uint32_t kSegmentMagic = 0x524C4F47U; // "RLOG"
-    constexpr std::uint32_t kSegmentVersion = 1U;
+    constexpr std::uint32_t kSegmentVersion = 2U;
     constexpr std::uint32_t kEntryTypeNormal = 1U;
     constexpr const char *kLogDirName = "log";
     constexpr const char *kLogTempDirName = "log.tmp";
@@ -61,9 +58,6 @@ namespace raftdemo
     // easy to inspect while still avoiding a single giant log file.
     constexpr std::uint64_t kMaxEntriesPerSegment = 512;
 
-    // Hard safety guard for corrupt input. Real Raft entries in this project are
-    // small string commands, so 64 MiB is intentionally generous.
-    constexpr std::uint64_t kMaxCommandBytes = 64ULL * 1024ULL * 1024ULL;
 
     constexpr const char *kStorageFailpointEnv = "RAFT_TEST_STORAGE_FAILPOINT";
 
@@ -195,6 +189,9 @@ namespace raftdemo
       std::uint32_t type{0};
       std::uint32_t data_size{0};
       std::uint32_t checksum{0};
+      // version 2 新增字段：显式条目类型与 payload 编码版本。
+      std::uint32_t entry_type{0};
+      std::uint32_t encoding_version{0};
     };
 
     template <typename T>
@@ -237,69 +234,50 @@ namespace raftdemo
       return true;
     }
 
-    bool WriteString(std::ostream &out, const std::string &value, std::string *error)
+    bool WriteSegmentEntryHeader(std::ostream &out,
+                                 const SegmentEntryHeader &header,
+                                 std::string *error)
     {
-      const std::uint64_t size = static_cast<std::uint64_t>(value.size());
-      if (!WritePod(out, size, error))
-      {
-        return false;
-      }
-      if (size == 0)
-      {
-        return true;
-      }
-      out.write(value.data(), static_cast<std::streamsize>(size));
-      if (!out)
-      {
-        if (error != nullptr)
-        {
-          *error = "write string payload failed";
-        }
-        return false;
-      }
-      return true;
+      return WritePod(out, header.magic, error) &&
+             WritePod(out, header.version, error) &&
+             WritePod(out, header.index, error) &&
+             WritePod(out, header.term, error) &&
+             WritePod(out, header.type, error) &&
+             WritePod(out, header.data_size, error) &&
+             WritePod(out, header.checksum, error) &&
+             WritePod(out, header.entry_type, error) &&
+             WritePod(out, header.encoding_version, error);
     }
 
-    bool ReadString(std::istream &in, std::string *value, std::string *error)
+    bool ReadSegmentEntryHeader(std::istream &in,
+                                SegmentEntryHeader *header,
+                                std::string *error)
     {
-      if (value == nullptr)
+      if (header == nullptr)
       {
         if (error != nullptr)
         {
-          *error = "ReadString target must not be null";
+          *error = "ReadSegmentEntryHeader target must not be null";
         }
         return false;
       }
-      std::uint64_t size = 0;
-      if (!ReadPod(in, &size, error))
+      if (!ReadPod(in, &header->magic, error) ||
+          !ReadPod(in, &header->version, error) ||
+          !ReadPod(in, &header->index, error) ||
+          !ReadPod(in, &header->term, error) ||
+          !ReadPod(in, &header->type, error) ||
+          !ReadPod(in, &header->data_size, error) ||
+          !ReadPod(in, &header->checksum, error))
       {
         return false;
       }
-      if (size > kMaxCommandBytes)
+      if (header->version != kSegmentVersion)
       {
-        if (error != nullptr)
-        {
-          *error = "string payload too large";
-        }
-        return false;
-      }
-      value->clear();
-      if (size == 0)
-      {
+        // 未知版本：保留已读字段，交由调用方按 invalid header 处理并截断尾部。
         return true;
       }
-      value->resize(static_cast<std::size_t>(size));
-      in.read(value->data(), static_cast<std::streamsize>(size));
-      if (!in)
-      {
-        if (error != nullptr)
-        {
-          *error = in.eof() ? "unexpected EOF while reading string payload"
-                            : "read string payload failed";
-        }
-        return false;
-      }
-      return true;
+      return ReadPod(in, &header->entry_type, error) &&
+             ReadPod(in, &header->encoding_version, error);
     }
 
     std::uint32_t Fnv1aAppend(std::uint32_t hash, const void *data, std::size_t size)
@@ -324,13 +302,17 @@ namespace raftdemo
                                        std::uint64_t term,
                                        std::uint32_t type,
                                        std::uint32_t data_size,
-                                       const std::string &data)
+                                       std::uint32_t entry_type,
+                                       std::uint32_t encoding_version,
+                                       const std::vector<std::uint8_t> &data)
     {
       std::uint32_t hash = 2166136261U;
       hash = Fnv1aAppendPod(hash, index);
       hash = Fnv1aAppendPod(hash, term);
       hash = Fnv1aAppendPod(hash, type);
       hash = Fnv1aAppendPod(hash, data_size);
+      hash = Fnv1aAppendPod(hash, entry_type);
+      hash = Fnv1aAppendPod(hash, encoding_version);
       if (!data.empty())
       {
         hash = Fnv1aAppend(hash, data.data(), data.size());
@@ -831,12 +813,6 @@ namespace raftdemo
           return true;
         }
 
-        const std::filesystem::path legacy_path = dir_path / kLegacyStateFileName;
-        if (std::filesystem::exists(legacy_path))
-        {
-          return LoadLegacy(legacy_path, state, has_state, error);
-        }
-
         return true;
       }
 
@@ -906,14 +882,6 @@ namespace raftdemo
         {
           return false;
         }
-
-        // Remove legacy monolithic state after the segmented layout is durable
-        // enough for this simplified implementation. This is automatic log-file
-        // cleanup and is cross-platform through std::filesystem.
-        ec.clear();
-        std::filesystem::remove(dir_path / kLegacyStateFileName, ec);
-        ec.clear();
-        std::filesystem::remove(dir_path / "raft_state.bin.tmp", ec);
         return true;
       }
 
@@ -940,7 +908,7 @@ namespace raftdemo
           return false;
         }
 
-        std::vector<LogRecord> loaded;
+        std::vector<LogEntry> loaded;
         std::string log_error;
         if (!LoadSegments(log_dir, first_log_index, last_log_index, log_count, &loaded, &log_error))
         {
@@ -1122,7 +1090,7 @@ namespace raftdemo
                         std::uint64_t first_log_index,
                         std::uint64_t last_log_index,
                         std::uint64_t expected_count,
-                        std::vector<LogRecord> *records,
+                        std::vector<LogEntry> *records,
                         std::string *error)
       {
         if (records == nullptr)
@@ -1283,7 +1251,7 @@ namespace raftdemo
       bool ReadSegmentFile(const std::filesystem::path &path,
                            std::uint64_t first_log_index,
                            std::uint64_t last_log_index,
-                           std::vector<LogRecord> *records,
+                           std::vector<LogEntry> *records,
                            bool *tail_truncated,
                            std::vector<std::string> *recovery_diagnostics,
                            std::string *error)
@@ -1302,15 +1270,17 @@ namespace raftdemo
         while (true)
         {
           const std::streamoff header_pos = static_cast<std::streamoff>(in.tellg());
-          SegmentEntryHeader header{};
-          in.read(reinterpret_cast<char *>(&header), sizeof(header));
-          if (in.eof() && in.gcount() == 0)
+          if (in.peek() == std::char_traits<char>::eof())
           {
             break;
           }
-          if (!in || in.gcount() != static_cast<std::streamsize>(sizeof(header)))
+          SegmentEntryHeader header{};
+          std::string header_error;
+          if (!ReadSegmentEntryHeader(in, &header, &header_error))
           {
-            const std::string reason = "partial segment entry header";
+            const std::string reason =
+                "partial segment entry header" +
+                (header_error.empty() ? std::string() : (": " + header_error));
             if (!TruncateFile(path, last_good_pos, error))
             {
               return false;
@@ -1327,15 +1297,21 @@ namespace raftdemo
             }
             break;
           }
-          if (header.magic != kSegmentMagic || header.version != kSegmentVersion ||
-              header.type != kEntryTypeNormal || header.data_size > kMaxCommandBytes)
+          if (header.magic != kSegmentMagic ||
+              header.version != kSegmentVersion ||
+              header.type != kEntryTypeNormal ||
+              header.data_size > kRaftStorageEntrySizeSanityLimitBytes ||
+              !IsKnownLogEntryType(header.entry_type) ||
+              !IsSupportedLogEntryEncoding(header.encoding_version))
           {
             std::ostringstream reason;
             reason << "invalid segment entry header at offset=" << header_pos
                    << ", magic=" << header.magic
                    << ", version=" << header.version
                    << ", type=" << header.type
-                   << ", data_size=" << header.data_size;
+                   << ", data_size=" << header.data_size
+                   << ", entry_type=" << header.entry_type
+                   << ", encoding_version=" << header.encoding_version;
             if (!TruncateFile(path, last_good_pos, error))
             {
               return false;
@@ -1353,11 +1329,11 @@ namespace raftdemo
             break;
           }
 
-          std::string data;
-          data.resize(header.data_size);
+          std::vector<std::uint8_t> data(header.data_size);
           if (header.data_size > 0)
           {
-            in.read(data.data(), static_cast<std::streamsize>(header.data_size));
+            in.read(reinterpret_cast<char *>(data.data()),
+                    static_cast<std::streamsize>(header.data_size));
             if (!in)
             {
               const std::string reason = "partial segment entry payload";
@@ -1379,8 +1355,10 @@ namespace raftdemo
             }
           }
 
-          const std::uint32_t checksum = ComputeEntryChecksum(header.index, header.term,
-                                                             header.type, header.data_size, data);
+          const std::uint32_t checksum =
+              ComputeEntryChecksum(header.index, header.term, header.type,
+                                   header.data_size, header.entry_type,
+                                   header.encoding_version, data);
           if (checksum != header.checksum)
           {
             std::ostringstream reason;
@@ -1406,7 +1384,13 @@ namespace raftdemo
 
           if (header.index >= first_log_index && header.index <= last_log_index)
           {
-            records->push_back(LogRecord{header.index, header.term, std::move(data)});
+            LogEntry entry;
+            entry.index = header.index;
+            entry.term = header.term;
+            entry.entry_type = static_cast<LogEntryType>(header.entry_type);
+            entry.encoding_version = header.encoding_version;
+            entry.payload = std::move(data);
+            records->push_back(std::move(entry));
           }
           last_good_pos = static_cast<std::streamoff>(in.tellg());
           if (header_pos == last_good_pos)
@@ -1437,7 +1421,7 @@ namespace raftdemo
       }
 
       bool WriteSegments(const std::filesystem::path &log_dir,
-                         const std::vector<LogRecord> &records,
+                         const std::vector<LogEntry> &records,
                          std::string *error)
       {
         if (records.empty())
@@ -1481,29 +1465,34 @@ namespace raftdemo
           header.index = record.index;
           header.term = record.term;
           header.type = kEntryTypeNormal;
-          header.data_size = static_cast<std::uint32_t>(record.command.size());
-          if (record.command.size() > std::numeric_limits<std::uint32_t>::max())
+          header.entry_type = static_cast<std::uint32_t>(record.entry_type);
+          header.encoding_version = record.encoding_version;
+          header.data_size = static_cast<std::uint32_t>(record.payload.size());
+          if (record.payload.size() > std::numeric_limits<std::uint32_t>::max() ||
+              record.payload.size() > kRaftStorageEntrySizeSanityLimitBytes)
           {
             if (error != nullptr)
             {
-              *error = "log command too large";
+              *error = "log entry payload too large";
             }
             return false;
           }
           header.checksum = ComputeEntryChecksum(header.index, header.term, header.type,
-                                                 header.data_size, record.command);
-          if (!WritePod(out, header, error))
+                                                 header.data_size, header.entry_type,
+                                                 header.encoding_version, record.payload);
+          if (!WriteSegmentEntryHeader(out, header, error))
           {
             return false;
           }
-          if (!record.command.empty())
+          if (!record.payload.empty())
           {
-            out.write(record.command.data(), static_cast<std::streamsize>(record.command.size()));
+            out.write(reinterpret_cast<const char *>(record.payload.data()),
+                      static_cast<std::streamsize>(record.payload.size()));
             if (!out)
             {
               if (error != nullptr)
               {
-                *error = "write segment command failed";
+                *error = "write segment payload failed";
               }
               return false;
             }
@@ -1519,87 +1508,6 @@ namespace raftdemo
           }
         }
         return SyncDirectory(log_dir, error);
-      }
-
-      bool LoadLegacy(const std::filesystem::path &state_path,
-                      PersistentRaftState *state,
-                      bool *has_state,
-                      std::string *error)
-      {
-        std::ifstream in(state_path, std::ios::binary);
-        if (!in.is_open())
-        {
-          if (error != nullptr)
-          {
-            *error = "open legacy state file failed: " + state_path.string();
-          }
-          return false;
-        }
-
-        std::uint32_t magic = 0;
-        std::uint32_t version = 0;
-        std::int64_t voted_for = -1;
-        std::uint64_t log_count = 0;
-
-        if (!ReadPod(in, &magic, error) ||
-            !ReadPod(in, &version, error) ||
-            !ReadPod(in, &state->current_term, error) ||
-            !ReadPod(in, &voted_for, error))
-        {
-          return false;
-        }
-
-        if (magic != kLegacyFileMagic)
-        {
-          if (error != nullptr)
-          {
-            *error = "invalid legacy raft state magic";
-          }
-          return false;
-        }
-        if (version != 1U && version != kLegacyFileVersion)
-        {
-          if (error != nullptr)
-          {
-            *error = "unsupported legacy raft state version";
-          }
-          return false;
-        }
-
-        state->voted_for = static_cast<int>(voted_for);
-        if (version == 1U)
-        {
-          if (!ReadPod(in, &log_count, error))
-          {
-            return false;
-          }
-        }
-        else
-        {
-          if (!ReadPod(in, &state->commit_index, error) ||
-              !ReadPod(in, &state->last_applied, error) ||
-              !ReadPod(in, &log_count, error))
-          {
-            return false;
-          }
-        }
-
-        state->log.reserve(static_cast<std::size_t>(log_count));
-        for (std::uint64_t i = 0; i < log_count; ++i)
-        {
-          LogRecord record{};
-          if (!ReadPod(in, &record.index, error) ||
-              !ReadPod(in, &record.term, error) ||
-              !ReadString(in, &record.command, error))
-          {
-            return false;
-          }
-          state->log.push_back(std::move(record));
-        }
-
-        ClampRecoveredHardState(state);
-        *has_state = true;
-        return true;
       }
 
       std::string data_dir_;

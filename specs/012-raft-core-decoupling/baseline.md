@@ -160,3 +160,13 @@ Store / StorageNode / 集成对象存储 / View / Cluster 等测试（`store_*`�
 - 关键回归（阶段 1 后）：`test_metadata_failover` 10/10、`test_metadata_concurrency_stress` 4/4、`test_metadata_snapshot` 5/5、`test_snapshot_storage_reliability` 14/14、`test_raft_snapshot_restart` 11/11、`test_raft_snapshot_catchup` 7/7、`persistence_test` 12/12、`test_raft_log_replication` 4/4、`test_raft_commit_apply` 2/2、`test_metadata_state_machine` 39/39。
 - 已有未修复项：`test_raft_election` 1 例失败与阶段 0 基线相同（`test_raft_election.cpp:547` 消息关键字断言），非本次回归。
 - 应用入口：`raft_demo`、`metadata_node_app`、`view_node_app`、`storage_node_app`、`storage_client` 均编译通过；`metadata_node_app` / `raft_demo` 已改用 `MetadataNode` 装配。
+
+## 8. 阶段 2（T008–T009）验证记录
+
+- `LogEntry`（`modules/raft/common/log_entry.h`）：`std::vector<uint8_t> payload`、`encoding_version`（当前仅 1）、`LogEntryType`（business / noop / membership / snapshot_marker）；`Command.payload` 改为二进制 `std::vector<uint8_t>`，0 字节合法。
+- Proto `LogEntry`：字段 3 为 `bytes payload`，新增字段 4 `encoding_version`、字段 5 `entry_type`；仅接受当前协议版本。
+- 统一限制来源 `modules/raft/common/limits.h`：单条日志默认 4 MiB，AppendEntries 批量预算默认 512 KiB（按 payload 字节计，单条超预算时允许单独一条通过），批量条数默认 256；gRPC 消息上限由 `ResolveRaftGrpcMessageLimitBytes` 推导（内容最大值 + 1 MiB 协议开销），服务端与出站 channel 均引用；配置键为 `max_entry_bytes` 与 `append_entries_max_bytes`（不保留旧键）；`NodeConfig::limits` 每个节点/后续每个 Group 独立配置并校验。
+- 存储段格式 v2：新增 `entry_type`/`encoding_version` 并纳入 checksum；只支持 v2，旧 v1 段文件、旧扁平 `raft_state.bin`、旧内部命令文本识别、旧扁平快照（SPM1）已全部移除；重写仍为整包（阶段 3 替换为增量 WAL）。
+- Apply：按 `EntryType` 分派，业务条目走 `IStateMachine::Apply(span<const uint8_t>)`；NoOp / 成员变更 / 快照边界不进入业务 Apply，仅通过可选 `OnInternalEntryApplied` 推进已应用边界。
+- 编译：`raft_core`、`raft_metadata_app`、`raft_demo`、`metadata_node_app` 编译通过（未修改/未编译旧测试，按约定留待新测试文件）。
+- 临时验证程序（仓库外，已清理）结果：三副本对 0 字节 / 非法 UTF-8 / 恰好 4 MiB 载荷按相同顺序应用；4 MiB+1 与 10 MiB 返回 `kInvalidCommand` 且消息包含 `max_entry_bytes`；三节点停止后单节点重启从 v2 段文件重放 3 条二进制条目一致。

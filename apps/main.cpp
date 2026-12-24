@@ -99,6 +99,18 @@ namespace raftdemo
             return std::stoi(it->second);
         }
 
+        std::size_t GetSize(const std::map<std::string, std::string> &config_values,
+                            const std::string &key,
+                            std::size_t default_value)
+        {
+            auto it = config_values.find(key);
+            if (it == config_values.end())
+            {
+                return default_value;
+            }
+            return static_cast<std::size_t>(std::stoull(it->second));
+        }
+
         std::string GetString(const std::map<std::string, std::string> &config_values,
                               const std::string &key,
                               const std::string &default_value)
@@ -195,8 +207,14 @@ namespace raftdemo
             config.rpc_deadline =
                 std::chrono::milliseconds(GetInt(config_values, "rpc_deadline_ms", 500));
 
-            config.proposal_limits.max_command_bytes =
-                static_cast<std::size_t>(GetInt(config_values, "proposal_max_command_bytes", 1024 * 1024));
+            const RaftLimits default_limits;
+            // 单条日志上限与批量预算各自独立配置，默认值统一来自 RaftLimits。
+            config.limits.max_entry_bytes =
+                GetSize(config_values, "max_entry_bytes",
+                        default_limits.max_entry_bytes);
+            config.limits.max_append_entries_bytes =
+                GetSize(config_values, "append_entries_max_bytes",
+                        default_limits.max_append_entries_bytes);
 
             const std::filesystem::path config_dir =
                 config_path.has_parent_path() ? config_path.parent_path() : std::filesystem::current_path();
@@ -258,8 +276,9 @@ namespace raftdemo
 
             Log("raft-node-main", "data_dir=", node_config.data_dir);
             Log("raft-node-main",
-                "proposal_max_command_bytes=",
-                node_config.proposal_limits.max_command_bytes);
+                "max_entry_bytes=", node_config.limits.max_entry_bytes,
+                ", max_append_entries_bytes=", node_config.limits.max_append_entries_bytes,
+                ", max_append_entries_count=", node_config.limits.max_append_entries_count);
             Log("raft-node-main", "snapshot_enabled=", snapshot_config.enabled ? "true" : "false");
             Log("raft-node-main", "snapshot_dir=", snapshot_config.snapshot_dir);
         }

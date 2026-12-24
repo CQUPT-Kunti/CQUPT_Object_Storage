@@ -605,8 +605,9 @@ namespace raftdemo
 
   ApplyResult RaftNode::ApplyAtomicBatchPromotionCommand(
       const std::uint64_t apply_index,
-      const std::string &command_data)
+      const std::vector<std::uint8_t> &payload)
   {
+    const std::string command_data(payload.begin(), payload.end());
     std::vector<AtomicBatchPromotionTarget> targets;
     std::string reason;
     if (!ParseAtomicBatchPromotionCommand(command_data, &targets, &reason))
@@ -949,8 +950,12 @@ namespace raftdemo
       return std::nullopt;
     }
 
-    const std::uint64_t log_index =
-        AppendLocalLogUnlocked(BuildAtomicBatchPromotionCommandLocked(targets));
+    const std::string command_text =
+        BuildAtomicBatchPromotionCommandLocked(targets);
+    std::vector<std::uint8_t> membership_payload(command_text.begin(),
+                                                 command_text.end());
+    const std::uint64_t log_index = AppendLocalLogUnlocked(
+        std::move(membership_payload), LogEntryType::kMembership);
     if (log_index == 0)
     {
       return std::nullopt;

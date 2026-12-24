@@ -8,11 +8,15 @@
 - `command.h`
 - `command.cpp`
 - `config.h`
+- `limits.h`
+- `log_entry.h`
 - `propose.h`
 
 ## Responsibilities
 
-- 定义 `Command`
+- 定义 `Command`（不透明二进制 payload，0 字节合法）
+- 定义 `LogEntry` / `LogEntryType` / `encoding_version`（业务 / NoOp / 成员变更 / 快照边界）
+- 定义 `RaftLimits`（单条日志上限、AppendEntries 批量预算、gRPC 消息上限推导的唯一来源）
 - 定义 `NodeConfig`、`snapshotConfig`
 - 定义 `ProposeResult`
 
@@ -28,8 +32,8 @@
 
 ## Change Rules
 
-- 不要修改命令格式语义
-- 不要改公共结构名和字段语义
+- 日志条目 payload 为二进制，不得引入文本 / UTF-8 假设
+- 大小限制只改 `limits.h`，其他模块不得硬编码阈值
 - 这里只允许做声明、路径和注释层面的维护，除非明确要求改行为
 
 ## Relevant Tests

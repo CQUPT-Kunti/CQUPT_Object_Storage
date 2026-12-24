@@ -5,6 +5,7 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -40,7 +41,9 @@ namespace raftdemo
 
         ApplyResult Apply(std::uint64_t index,
                           std::uint64_t term,
-                          const std::string &command_data) override;
+                          std::span<const std::uint8_t> payload) override;
+        void OnInternalEntryApplied(std::uint64_t index,
+                                    std::uint64_t term) override;
 
         SnapshotResult SaveSnapshot(const std::string &file_path) const override;
         SnapshotResult LoadSnapshot(const std::string &file_path) override;
@@ -108,7 +111,7 @@ namespace raftdemo
 
         ApplyResult Apply(std::uint64_t index,
                           std::uint64_t term,
-                          const std::string &command_data) override;
+                          std::span<const std::uint8_t> payload) override;
 
         SnapshotResult SaveSnapshot(const std::string &file_path) const override;
         SnapshotResult LoadSnapshot(const std::string &file_path) override;

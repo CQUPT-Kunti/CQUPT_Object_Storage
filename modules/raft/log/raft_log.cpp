@@ -57,7 +57,7 @@ namespace raftdemo
     return static_cast<std::size_t>(index - log_.front().index);
   }
 
-  const LogRecord *RaftNode::LogAtIndexLocked(std::uint64_t index) const
+  const LogEntry *RaftNode::LogAtIndexLocked(std::uint64_t index) const
   {
     if (!HasLogAtIndexLocked(index))
     {
@@ -72,7 +72,7 @@ namespace raftdemo
     {
       return last_snapshot_term_;
     }
-    const LogRecord *record = LogAtIndexLocked(index);
+    const LogEntry *record = LogAtIndexLocked(index);
     return record == nullptr ? 0 : record->term;
   }
 
@@ -107,7 +107,7 @@ namespace raftdemo
     bool keep_suffix = false;
     if (keep_suffix_when_boundary_matches)
     {
-      const LogRecord *boundary = LogAtIndexLocked(last_included_index);
+      const LogEntry *boundary = LogAtIndexLocked(last_included_index);
       keep_suffix = boundary != nullptr && boundary->term == last_included_term;
       if (!keep_suffix && last_included_index == last_snapshot_index_)
       {
@@ -115,9 +115,10 @@ namespace raftdemo
       }
     }
 
-    std::vector<LogRecord> compacted;
-    compacted.push_back(LogRecord{last_included_index, last_included_term,
-                                  kSnapshotMarkerCommand});
+    std::vector<LogEntry> compacted;
+    compacted.push_back(LogEntry{last_included_index, last_included_term,
+                                 LogEntryType::kSnapshotMarker,
+                                 kLogEntryEncodingVersion, {}});
 
     if (keep_suffix)
     {
@@ -173,13 +174,16 @@ namespace raftdemo
     response->set_conflict_index(FirstIndexOfTermLocked(conflict_term));
   }
 
-  std::uint64_t RaftNode::AppendLocalLogUnlocked(const std::string &command_data)
+  std::uint64_t RaftNode::AppendLocalLogUnlocked(std::vector<std::uint8_t> payload,
+                                                 LogEntryType entry_type)
   {
     const std::uint64_t new_index = SafeAddOne(LastLogIndexLocked());
-    log_.push_back(LogRecord{
+    log_.push_back(LogEntry{
         new_index,
         current_term_,
-        command_data,
+        entry_type,
+        kLogEntryEncodingVersion,
+        std::move(payload),
     });
 
     match_index_[config_.node_id] = new_index;

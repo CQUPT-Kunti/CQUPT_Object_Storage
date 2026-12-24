@@ -14,8 +14,6 @@ namespace raftdemo
 {
   namespace
   {
-    constexpr std::size_t kMaxAppendEntriesPerRpc = 256;
-    constexpr std::size_t kMaxAppendEntriesBytes = 512 * 1024;
     constexpr auto kInitialRetryBackoff = std::chrono::milliseconds(20);
     constexpr auto kMaxRetryBackoff = std::chrono::milliseconds(500);
 
@@ -260,20 +258,24 @@ namespace raftdemo
     request->set_prev_log_term(prev_log_term);
     request->set_leader_commit(node_.commit_index_);
 
+    const RaftLimits &limits = node_.config_.limits;
     std::size_t entry_count = 0;
     std::size_t bytes_count = 0;
     for (std::uint64_t index = next_index;
-         index <= node_.LastLogIndexLocked() && entry_count < kMaxAppendEntriesPerRpc;
+         index <= node_.LastLogIndexLocked() &&
+         entry_count < limits.max_append_entries_count;
          ++index)
     {
-      const LogRecord *record = node_.LogAtIndexLocked(index);
+      const LogEntry *record = node_.LogAtIndexLocked(index);
       if (record == nullptr)
       {
         break;
       }
 
-      const std::size_t next_bytes = bytes_count + record->command.size();
-      if (entry_count > 0 && next_bytes > kMaxAppendEntriesBytes)
+      // 批量预算独立于单条日志上限：超过预算的条目单独放行（entry_count == 0），
+      // 由单条上限与 gRPC 消息上限共同约束请求大小。
+      const std::size_t next_bytes = bytes_count + record->payload.size();
+      if (entry_count > 0 && next_bytes > limits.max_append_entries_bytes)
       {
         break;
       }
@@ -281,7 +283,12 @@ namespace raftdemo
       auto *entry = request->add_entries();
       entry->set_index(record->index);
       entry->set_term(record->term);
-      entry->set_command(record->command);
+      entry->set_encoding_version(record->encoding_version);
+      entry->set_entry_type(static_cast<std::uint32_t>(record->entry_type));
+      if (!record->payload.empty())
+      {
+        entry->set_payload(record->payload.data(), record->payload.size());
+      }
       bytes_count = next_bytes;
       ++entry_count;
     }

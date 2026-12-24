@@ -32,7 +32,6 @@ namespace raftdemo
   {
     ProposeResult result;
     std::string reason;
-    std::string command_data;
     std::uint64_t log_index = 0;
     std::uint64_t term = 0;
 
@@ -69,21 +68,9 @@ namespace raftdemo
         return result;
       }
 
-      // 命令序列化后准备写入日志
-      command_data = command.Serialize();
-      if (command_data.empty())
-      {
-        result.status = ProposeStatus::kInvalidCommand;
-        result.leader_id = config_.node_id;
-        result.term = current_term_;
-        result.message = "failed to serialize command";
-        RecordProposeResult(false);
-        return result;
-      }
-
-      // 先追加到本地日志，后续再复制到其他节点
+      // 不透明二进制 payload 直接写入日志（0 字节合法；大小已在上方统一校验）
       term = current_term_;
-      log_index = AppendLocalLogUnlocked(command_data);
+      log_index = AppendLocalLogUnlocked(command.payload, LogEntryType::kBusiness);
       if (log_index == 0)
       {
         result.status = ProposeStatus::kReplicationFailed;
@@ -177,20 +164,15 @@ namespace raftdemo
       return false;
     }
 
-    const std::string serialized = command.Serialize();
-    if (serialized.empty())
+    // 0 字节合法；仅按单条日志 payload 上限拒绝（4 MiB 默认阈值，不截断）。
+    if (command.payload.size() > config_.limits.max_entry_bytes)
     {
       if (reason != nullptr)
       {
-        *reason = "command serialization result is empty";
-      }
-      return false;
-    }
-    if (serialized.size() > config_.proposal_limits.max_command_bytes)
-    {
-      if (reason != nullptr)
-      {
-        *reason = "command size exceeds limit";
+        *reason = "log entry payload size " +
+                  std::to_string(command.payload.size()) +
+                  " exceeds max_entry_bytes limit " +
+                  std::to_string(config_.limits.max_entry_bytes);
       }
       return false;
     }
@@ -207,7 +189,7 @@ namespace raftdemo
       {
         return false;
       }
-      log_index = AppendLocalLogUnlocked(kInternalNoOpCommand);
+      log_index = AppendLocalLogUnlocked({}, LogEntryType::kNoOp);
       if (log_index == 0)
       {
         return false;

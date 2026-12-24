@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 
 namespace raftdemo
@@ -46,14 +47,22 @@ namespace raftdemo
     public:
         virtual ~IStateMachine() = default;
 
+        // 不透明二进制 payload：0 字节、非法 UTF-8 与任意字节都必须原样交付，不做文本假设。
         virtual ApplyResult Apply(std::uint64_t index,
                                   std::uint64_t term,
-                                  const std::string &command_data) = 0;
+                                  std::span<const std::uint8_t> payload) = 0;
 
         virtual ApplyResult Apply(std::uint64_t index,
-                                  const std::string &command_data)
+                                  std::span<const std::uint8_t> payload)
         {
-            return Apply(index, 0, command_data);
+            return Apply(index, 0, payload);
+        }
+
+        // 可选：Core 应用内部条目（NoOp / 成员变更 / 快照边界）时只推进状态机的已应用边界，
+        // 不把它当作业务写入。默认实现为空，需要维护应用边界的状态机可覆写。
+        virtual void OnInternalEntryApplied(std::uint64_t /*index*/,
+                                            std::uint64_t /*term*/)
+        {
         }
 
         virtual SnapshotResult SaveSnapshot(const std::string &file_path) const = 0;

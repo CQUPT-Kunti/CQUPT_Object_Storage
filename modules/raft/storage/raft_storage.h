@@ -5,10 +5,10 @@
 #include <string>
 #include <vector>
 
+#include "raft/common/log_entry.h"
+
 namespace raftdemo
 {
-
-  struct LogRecord;
 
   struct PersistentRaftState
   {
@@ -16,7 +16,7 @@ namespace raftdemo
     int voted_for{-1};
     std::uint64_t commit_index{0};
     std::uint64_t last_applied{0};
-    std::vector<LogRecord> log;
+    std::vector<LogEntry> log;
   };
 
   class IRaftStorage

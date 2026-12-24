@@ -16,7 +16,6 @@ namespace raftdemo
 {
     namespace
     {
-        constexpr const char *kInternalNoOpCommand = "__raft_internal_noop__";
         constexpr std::uint32_t kMetadataStateMachineSnapshotMagicV2 = 0x4D445332U; // "MDS2"
         constexpr std::uint32_t kMetadataStateMachineSnapshotVersionV2 = 2U;
 
@@ -1228,20 +1227,26 @@ namespace raftdemo
         return AppliedBoundary{last_applied_index_, last_applied_term_};
     }
 
+    void MetadataStateMachine::OnInternalEntryApplied(std::uint64_t index,
+                                                      std::uint64_t term)
+    {
+        std::unique_lock<std::shared_mutex> lk(mu_);
+        last_applied_index_ = index;
+        last_applied_term_ = term;
+    }
+
     ApplyResult MetadataStateMachine::Apply(std::uint64_t index,
                                             std::uint64_t term,
-                                            const std::string &command_data)
+                                            std::span<const std::uint8_t> payload)
     {
+        const std::string command_data =
+            payload.empty()
+                ? std::string()
+                : std::string(reinterpret_cast<const char *>(payload.data()),
+                              payload.size());
         if (index == 0)
         {
             return MakeApplyFailure("metadata state machine skeleton requires index > 0");
-        }
-        if (command_data == kInternalNoOpCommand)
-        {
-            std::unique_lock<std::shared_mutex> lk(mu_);
-            last_applied_index_ = index;
-            last_applied_term_ = term;
-            return {true, "ok"};
         }
         if (command_data.empty())
         {
@@ -2236,10 +2241,16 @@ namespace raftdemo
         return it->second;
     }
 
-    ApplyResult StrongConsistencyMetadataStateMachine::Apply(std::uint64_t index,
-                                                             std::uint64_t /*term*/,
-                                                             const std::string &command_data)
+    ApplyResult StrongConsistencyMetadataStateMachine::Apply(
+        std::uint64_t index,
+        std::uint64_t /*term*/,
+        std::span<const std::uint8_t> payload)
     {
+        const std::string command_data =
+            payload.empty()
+                ? std::string()
+                : std::string(reinterpret_cast<const char *>(payload.data()),
+                              payload.size());
         MetadataCommand command;
         if (!ParseMetadataCommand(command_data, &command))
         {
