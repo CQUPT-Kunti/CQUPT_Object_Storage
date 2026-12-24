@@ -1,4 +1,4 @@
-#include "raft/metadata/metadata_records.h"
+#include "raft/metadata_app/metadata_records.h"
 
 #include <gtest/gtest.h>
 

@@ -7,9 +7,9 @@
 #include <optional>
 #include <string>
 
-#include "raft/common/metadata_command.h"
-#include "raft/core/raft_node.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_command.h"
+#include "raft/metadata_app/metadata_node.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 
 namespace raftdemo
 {

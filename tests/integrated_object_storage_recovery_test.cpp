@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "store/common/store_types.h"
 #include "store/placement/replica_policy.h"
 #include "store/upload/upload_coordinator.h"

@@ -25,8 +25,6 @@ namespace raftdemo
     inline constexpr const char *kSnapshotMarkerCommand = "snapshot";
     inline constexpr const char *kIdentityFileName = "node_identity.txt";
     inline constexpr const char *kStructuredIdentityFileName = "node.identity";
-    inline constexpr std::size_t kMaxInflightMetadataProposals = 4;
-    inline constexpr std::size_t kCompletedMetadataProposalCacheLimit = 64;
 
     std::chrono::milliseconds ScaleDeadline(std::chrono::milliseconds base,
                                             int multiplier);

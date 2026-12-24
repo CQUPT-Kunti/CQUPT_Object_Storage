@@ -18,7 +18,7 @@
 #include "raft/common/command.h"
 #include "raft/common/config.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
+#include "raft/metadata_app/metadata_node.h"
 #include "support/metadata_test_utils.h"
 
 namespace raftdemo {
@@ -82,7 +82,7 @@ bool ContainsAll(const std::string& snapshot, const std::vector<std::string>& pa
 }
 
 std::optional<std::size_t> FindLeaderIndex(
-    const std::vector<std::shared_ptr<RaftNode>>& nodes) {
+    const std::vector<std::shared_ptr<MetadataNode>>& nodes) {
   for (std::size_t index = 0; index < nodes.size(); ++index) {
     if (nodes[index] && IsLeaderSnapshot(nodes[index]->Describe())) {
       return index;
@@ -91,13 +91,13 @@ std::optional<std::size_t> FindLeaderIndex(
   return std::nullopt;
 }
 
-std::shared_ptr<RaftNode> WaitForSingleLeaderAmong(
-    const std::vector<std::shared_ptr<RaftNode>>& nodes,
+std::shared_ptr<MetadataNode> WaitForSingleLeaderAmong(
+    const std::vector<std::shared_ptr<MetadataNode>>& nodes,
     const std::vector<std::size_t>& indexes,
     std::chrono::milliseconds timeout) {
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   while (std::chrono::steady_clock::now() < deadline) {
-    std::shared_ptr<RaftNode> leader;
+    std::shared_ptr<MetadataNode> leader;
     int leader_count = 0;
     for (const std::size_t index : indexes) {
       if (index >= nodes.size() || !nodes[index]) {
@@ -116,7 +116,7 @@ std::shared_ptr<RaftNode> WaitForSingleLeaderAmong(
   return nullptr;
 }
 
-std::vector<int> ExtractNodeIds(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+std::vector<int> ExtractNodeIds(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                                 const std::vector<std::size_t>& indexes) {
   std::vector<int> ids;
   ids.reserve(indexes.size());
@@ -348,7 +348,7 @@ class ClusterRunner {
     const auto snapshot_configs = BuildDisabledSnapshotConfigs(root_ / "raft_snapshots");
     nodes_.reserve(configs.size());
     for (std::size_t i = 0; i < configs.size(); ++i) {
-      nodes_.push_back(std::make_shared<RaftNode>(configs[i], snapshot_configs[i]));
+      nodes_.push_back(std::make_shared<MetadataNode>(configs[i], snapshot_configs[i]));
     }
   }
 
@@ -382,7 +382,7 @@ class ClusterRunner {
     threads_.clear();
   }
 
-  std::shared_ptr<RaftNode> WaitForLeader(std::chrono::milliseconds timeout) const {
+  std::shared_ptr<MetadataNode> WaitForLeader(std::chrono::milliseconds timeout) const {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
       for (const auto& node : nodes_) {
@@ -412,8 +412,8 @@ class ClusterRunner {
     return false;
   }
 
-  bool WaitForFollowerRedirectReady(const std::shared_ptr<RaftNode>& leader,
-                                    const std::shared_ptr<RaftNode>& follower,
+  bool WaitForFollowerRedirectReady(const std::shared_ptr<MetadataNode>& leader,
+                                    const std::shared_ptr<MetadataNode>& follower,
                                     std::chrono::milliseconds timeout) const {
     if (!leader || !follower) {
       return false;
@@ -436,11 +436,11 @@ class ClusterRunner {
     return false;
   }
 
-  const std::vector<std::shared_ptr<RaftNode>>& nodes() const { return nodes_; }
+  const std::vector<std::shared_ptr<MetadataNode>>& nodes() const { return nodes_; }
 
  private:
   std::filesystem::path root_;
-  std::vector<std::shared_ptr<RaftNode>> nodes_;
+  std::vector<std::shared_ptr<MetadataNode>> nodes_;
   std::vector<std::thread> threads_;
 };
 
@@ -478,7 +478,7 @@ TEST(RaftElectionTest, FollowerRejectsClientProposeAfterLeaderIsElected) {
   auto leader = cluster.WaitForLeader(5s);
   ASSERT_NE(leader, nullptr);
 
-  std::shared_ptr<RaftNode> follower;
+  std::shared_ptr<MetadataNode> follower;
   for (const auto& node : cluster.nodes()) {
     if (node != leader) {
       follower = node;
@@ -490,8 +490,7 @@ TEST(RaftElectionTest, FollowerRejectsClientProposeAfterLeaderIsElected) {
       << "leader became observable, but follower redirect information was not ready";
 
   Command cmd;
-  cmd.type = CommandType::kMetadata;
-  cmd.metadata_payload = SerializeMetadataCommand(
+  cmd.payload = SerializeMetadataCommand(
       test::MakeCreateBucketCommand("from-follower-bucket",
                                     "from-follower-create-bucket-1"));
 
@@ -647,7 +646,7 @@ TEST(RaftElectionTest,
   snapshot_config.enabled = false;
   snapshot_config.snapshot_dir = snapshot_dir.string();
 
-  auto learner = std::make_shared<RaftNode>(config, snapshot_config);
+  auto learner = std::make_shared<MetadataNode>(config, snapshot_config);
   const auto runtime_summary = learner->GetRuntimeMembershipSummary();
   EXPECT_EQ(runtime_summary.local_role, RuntimeMembershipRole::kLearner)
       << DescribeRuntimeMembershipSummary(runtime_summary);

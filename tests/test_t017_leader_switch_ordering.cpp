@@ -13,9 +13,9 @@
 #include <vector>
 
 #include "raft/common/config.h"
-#include "raft/common/metadata_command.h"
+#include "raft/metadata_app/metadata_command.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
+#include "raft/metadata_app/metadata_node.h"
 #include "metadata_raft_test_utils.h"
 
 namespace raftdemo {
@@ -65,7 +65,7 @@ bool Contains(const std::string& text, const std::string& needle) {
   return text.find(needle) != std::string::npos;
 }
 
-bool IsLeaderNode(const std::shared_ptr<RaftNode>& node) {
+bool IsLeaderNode(const std::shared_ptr<MetadataNode>& node) {
   return node != nullptr && Contains(node->Describe(), "role=Leader");
 }
 
@@ -204,7 +204,7 @@ class RestartableCluster {
     ASSERT_LT(index, configs_.size());
     StopNode(index);
 
-    nodes_[index] = std::make_shared<RaftNode>(configs_[index], snapshot_configs_[index]);
+    nodes_[index] = std::make_shared<MetadataNode>(configs_[index], snapshot_configs_[index]);
     nodes_[index]->Start();
     const auto node = nodes_[index];
     wait_threads_[index] = std::thread([node]() { node->Wait(); });
@@ -242,12 +242,12 @@ class RestartableCluster {
     wait_threads_.clear();
   }
 
-  const std::vector<std::shared_ptr<RaftNode>>& Nodes() const { return nodes_; }
+  const std::vector<std::shared_ptr<MetadataNode>>& Nodes() const { return nodes_; }
 
  private:
   std::vector<NodeConfig> configs_;
   std::vector<snapshotConfig> snapshot_configs_;
-  std::vector<std::shared_ptr<RaftNode>> nodes_;
+  std::vector<std::shared_ptr<MetadataNode>> nodes_;
   std::vector<std::thread> wait_threads_;
 };
 
@@ -260,13 +260,13 @@ bool IsExcluded(std::size_t index, const std::vector<std::size_t>& excluded) {
   return false;
 }
 
-std::shared_ptr<RaftNode> WaitForSingleLeader(
-    const std::vector<std::shared_ptr<RaftNode>>& nodes,
+std::shared_ptr<MetadataNode> WaitForSingleLeader(
+    const std::vector<std::shared_ptr<MetadataNode>>& nodes,
     std::chrono::milliseconds timeout,
     const std::vector<std::size_t>& excluded = {}) {
   const auto deadline = Clock::now() + timeout;
   while (Clock::now() < deadline) {
-    std::shared_ptr<RaftNode> leader;
+    std::shared_ptr<MetadataNode> leader;
     int leader_count = 0;
 
     for (std::size_t i = 0; i < nodes.size(); ++i) {
@@ -288,8 +288,8 @@ std::shared_ptr<RaftNode> WaitForSingleLeader(
   return nullptr;
 }
 
-std::size_t FindNodeIndex(const std::vector<std::shared_ptr<RaftNode>>& nodes,
-                          const std::shared_ptr<RaftNode>& target) {
+std::size_t FindNodeIndex(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
+                          const std::shared_ptr<MetadataNode>& target) {
   for (std::size_t i = 0; i < nodes.size(); ++i) {
     if (nodes[i] == target) {
       return i;
@@ -298,8 +298,8 @@ std::size_t FindNodeIndex(const std::vector<std::shared_ptr<RaftNode>>& nodes,
   return nodes.size();
 }
 
-std::size_t PickFollowerIndex(const std::vector<std::shared_ptr<RaftNode>>& nodes,
-                              const std::shared_ptr<RaftNode>& leader) {
+std::size_t PickFollowerIndex(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
+                              const std::shared_ptr<MetadataNode>& leader) {
   for (std::size_t i = 0; i < nodes.size(); ++i) {
     if (nodes[i] && nodes[i] != leader) {
       return i;
@@ -308,7 +308,7 @@ std::size_t PickFollowerIndex(const std::vector<std::shared_ptr<RaftNode>>& node
   return nodes.size();
 }
 
-bool WaitForOrderedCommitApplyAtLeast(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+bool WaitForOrderedCommitApplyAtLeast(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                                       std::uint64_t minimum_index,
                                       std::chrono::milliseconds timeout,
                                       std::string* failure_detail,
@@ -354,7 +354,7 @@ bool WaitForOrderedCommitApplyAtLeast(const std::vector<std::shared_ptr<RaftNode
   return false;
 }
 
-bool ProposeWithRetry(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+bool ProposeWithRetry(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                       const MetadataCommand& command,
                       std::chrono::milliseconds timeout,
                       ProposeResult* final_result,
@@ -402,7 +402,7 @@ std::string ObjectIdFor(const std::string& object_key) {
 }
 
 bool ProposeCreateBucketWithRetry(
-    const std::vector<std::shared_ptr<RaftNode>>& nodes,
+    const std::vector<std::shared_ptr<MetadataNode>>& nodes,
     const std::string& bucket,
     std::chrono::milliseconds timeout,
     ProposeResult* final_result,
@@ -416,7 +416,7 @@ bool ProposeCreateBucketWithRetry(
 }
 
 bool ProposeCommittedObjectWithRetry(
-    const std::vector<std::shared_ptr<RaftNode>>& nodes,
+    const std::vector<std::shared_ptr<MetadataNode>>& nodes,
     const std::string& bucket,
     const std::string& object_key,
     std::chrono::milliseconds timeout,
@@ -454,7 +454,7 @@ bool ProposeCommittedObjectWithRetry(
 }
 
 bool ProposeDeleteObjectWithRetry(
-    const std::vector<std::shared_ptr<RaftNode>>& nodes,
+    const std::vector<std::shared_ptr<MetadataNode>>& nodes,
     const std::string& bucket,
     const std::string& object_key,
     std::chrono::milliseconds timeout,
@@ -471,7 +471,7 @@ bool ProposeDeleteObjectWithRetry(
 }
 
 void WriteManyCommittedObjects(
-    const std::vector<std::shared_ptr<RaftNode>>& nodes,
+    const std::vector<std::shared_ptr<MetadataNode>>& nodes,
     const std::string& bucket,
     const std::string& prefix,
     int count,

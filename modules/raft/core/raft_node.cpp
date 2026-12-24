@@ -20,11 +20,8 @@
 
 #include "raft/core/raft_node_internal.h"
 #include "raft/runtime/logging.h"
-#include "raft/common/metadata_command.h"
-#include "raft/service/metadata_service_impl.h"
 #include "raft/service/raft_service_impl.h"
 #include "raft/replication/replicator.h"
-#include "raft/state_machine/metadata_state_machine.h"
 #include "raft/snapshot/snapshot_storage.h"
 
 namespace raftdemo
@@ -32,12 +29,12 @@ namespace raftdemo
   using namespace raft_internal;
 
   RaftNode::RaftNode(NodeConfig config)
-      : RaftNode(std::move(config), snapshotConfig{}, std::make_unique<MetadataStateMachine>())
+      : RaftNode(std::move(config), snapshotConfig{}, nullptr)
   {
   }
 
   RaftNode::RaftNode(NodeConfig config, snapshotConfig snapshot_config)
-      : RaftNode(std::move(config), std::move(snapshot_config), std::make_unique<MetadataStateMachine>())
+      : RaftNode(std::move(config), std::move(snapshot_config), nullptr)
   {
   }
 
@@ -88,7 +85,7 @@ namespace raftdemo
       // snapshot + committed log replay, so do NOT restore runtime last_applied_
       // to persistent_state.last_applied here. If we did, startup would think
       // those entries were already applied and would skip replay, leaving an
-      // empty metadata state after a pure-log restart.
+      // empty state machine state after a pure-log restart.
       commit_index_ = std::max<std::uint64_t>(persistent_state.commit_index,
                                               persistent_state.last_applied);
       last_applied_ = 0;
@@ -413,14 +410,22 @@ namespace raftdemo
     return oss.str();
   }
 
-  MetadataStateMachine *RaftNode::GetMetadataStateMachineV2()
+  IStateMachine *RaftNode::GetStateMachine()
   {
-    return dynamic_cast<MetadataStateMachine *>(state_machine_.get());
+    return state_machine_.get();
   }
 
-  const MetadataStateMachine *RaftNode::GetMetadataStateMachineV2() const
+  const IStateMachine *RaftNode::GetStateMachine() const
   {
-    return dynamic_cast<const MetadataStateMachine *>(state_machine_.get());
+    return state_machine_.get();
+  }
+
+  void RaftNode::SetSnapshotFormatValidator(SnapshotFormatValidator validator)
+  {
+    if (snapshot_storage_)
+    {
+      snapshot_storage_->SetFormatValidator(std::move(validator));
+    }
   }
 
   const char *RaftNode::RoleName(Role role)
@@ -534,16 +539,6 @@ namespace raftdemo
   {
     std::lock_guard<std::mutex> lk(metrics_mu_);
     ++storage_persist_failure_count_;
-  }
-
-  StrongConsistencyMetadataStateMachine *RaftNode::GetMetadataStateMachine()
-  {
-    return dynamic_cast<StrongConsistencyMetadataStateMachine *>(state_machine_.get());
-  }
-
-  const StrongConsistencyMetadataStateMachine *RaftNode::GetMetadataStateMachine() const
-  {
-    return dynamic_cast<const StrongConsistencyMetadataStateMachine *>(state_machine_.get());
   }
 
   bool RaftNode::PersistStateLocked(std::string *reason)

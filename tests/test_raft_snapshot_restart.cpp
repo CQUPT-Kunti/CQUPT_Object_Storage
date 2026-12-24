@@ -1,7 +1,7 @@
 #include "metadata_raft_test_utils.h"
 #include "support/raft_snapshot_restart_test_utils.h"
-#include "raft/common/metadata_command.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_command.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 
 #include <gtest/gtest.h>
 
@@ -201,7 +201,7 @@ void ExpectNoCommittedFourVoterDiagnostic(const std::string &diagnostic,
   }
 }
 
-void ExpectCommittedThreeVoterBoundary(const std::shared_ptr<RaftNode> &node,
+void ExpectCommittedThreeVoterBoundary(const std::shared_ptr<MetadataNode> &node,
                                        const std::string &context) {
   ASSERT_NE(node, nullptr);
   const auto summary = node->GetCommittedMembershipQuorumSummary();
@@ -219,7 +219,7 @@ void ExpectCommittedThreeVoterBoundary(const std::shared_ptr<RaftNode> &node,
       << context << "; summary=" << DescribeCommittedMembershipSummary(summary);
 }
 
-void ExpectCommittedFiveVoterBoundary(const std::shared_ptr<RaftNode> &node,
+void ExpectCommittedFiveVoterBoundary(const std::shared_ptr<MetadataNode> &node,
                                       const std::vector<int> &expected_voter_ids,
                                       const std::string &context) {
   ASSERT_NE(node, nullptr);
@@ -239,7 +239,7 @@ void ExpectCommittedFiveVoterBoundary(const std::shared_ptr<RaftNode> &node,
 }
 
 bool WaitForCommittedMembershipOnNodes(
-    const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    const std::vector<std::shared_ptr<MetadataNode>> &nodes,
     const std::vector<int> &expected_voter_ids,
     const std::size_t expected_quorum_size,
     const std::chrono::milliseconds timeout,
@@ -344,7 +344,7 @@ grpc::Status JoinMetadataClusterViaAddress(
 
 class StandaloneNodeRunner {
  public:
-  explicit StandaloneNodeRunner(std::shared_ptr<RaftNode> node)
+  explicit StandaloneNodeRunner(std::shared_ptr<MetadataNode> node)
       : node_(std::move(node)) {}
 
   ~StandaloneNodeRunner() { Stop(); }
@@ -369,11 +369,11 @@ class StandaloneNodeRunner {
   }
 
  private:
-  std::shared_ptr<RaftNode> node_;
+  std::shared_ptr<MetadataNode> node_;
   std::thread thread_;
 };
 
-bool WaitForLearnerReplicationProgress(const std::shared_ptr<RaftNode> &leader,
+bool WaitForLearnerReplicationProgress(const std::shared_ptr<MetadataNode> &leader,
                                        const int learner_raft_id,
                                        const std::uint64_t minimum_match_index,
                                        const std::chrono::milliseconds timeout,
@@ -787,8 +787,8 @@ TEST_F(RaftSnapshotRestartTest,
       BuildDetachedLearnerSnapshotConfig(learners_root, kSecondLearnerRaftId);
 
   StandaloneNodeRunner first_learner_runner(
-      std::make_shared<RaftNode>(first_learner_config, first_learner_snapshot_config));
-  StandaloneNodeRunner second_learner_runner(std::make_shared<RaftNode>(
+      std::make_shared<MetadataNode>(first_learner_config, first_learner_snapshot_config));
+  StandaloneNodeRunner second_learner_runner(std::make_shared<MetadataNode>(
       second_learner_config, second_learner_snapshot_config));
 
   const std::uint64_t restart_recovery_frontier =

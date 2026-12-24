@@ -10,12 +10,12 @@
 namespace raftdemo
 {
 
-  class RaftNode;
+  class MetadataNode;
 
   class MetadataServiceImpl final : public raft::MetadataService::CallbackService
   {
   public:
-    explicit MetadataServiceImpl(RaftNode &node);
+    explicit MetadataServiceImpl(MetadataNode &node);
     ~MetadataServiceImpl() override;
 
     grpc::ServerUnaryReactor *CreateBucket(
@@ -64,7 +64,7 @@ namespace raftdemo
         raft::JoinMetadataClusterResponse *response) override;
 
   private:
-    RaftNode &node_;
+    MetadataNode &node_;
   };
 
 } // namespace raftdemo

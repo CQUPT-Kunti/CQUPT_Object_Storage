@@ -1,8 +1,8 @@
 #include "support/metadata_test_utils.h"
-#include "raft/common/metadata_command.h"
-#include "raft/common/metadata_result.h"
-#include "raft/core/raft_node.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_command.h"
+#include "raft/metadata_app/metadata_result.h"
+#include "raft/metadata_app/metadata_node.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 
 #include <gtest/gtest.h>
 
@@ -49,7 +49,7 @@ TEST(MetadataStateMachineTest, RaftNodeDefaultStateMachineWiringUsesMetadataStat
     std::filesystem::remove_all(root, ec);
     std::filesystem::create_directories(root, ec);
 
-    raftdemo::RaftNode node(MakeSingleNodeConfig(root), MakeSingleNodeSnapshotConfig(root));
+    raftdemo::MetadataNode node(MakeSingleNodeConfig(root), MakeSingleNodeSnapshotConfig(root));
 
     EXPECT_NE(node.GetMetadataStateMachineV2(), nullptr);
     EXPECT_EQ(node.GetMetadataStateMachine(), nullptr);

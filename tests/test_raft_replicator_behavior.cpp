@@ -16,7 +16,7 @@
 #include "metadata_raft_test_utils.h"
 #include "raft/common/config.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
+#include "raft/metadata_app/metadata_node.h"
 
 namespace raftdemo {
 namespace {
@@ -103,7 +103,7 @@ bool Contains(const std::string& text, const std::string& needle) {
   return text.find(needle) != std::string::npos;
 }
 
-bool IsLeaderNode(const std::shared_ptr<RaftNode>& node) {
+bool IsLeaderNode(const std::shared_ptr<MetadataNode>& node) {
   return node != nullptr && Contains(node->Describe(), "role=Leader");
 }
 
@@ -241,7 +241,7 @@ class RestartableCluster {
     ASSERT_LT(index, configs_.size());
     StopNode(index);
 
-    nodes_[index] = std::make_shared<RaftNode>(configs_[index], snapshot_configs_[index]);
+    nodes_[index] = std::make_shared<MetadataNode>(configs_[index], snapshot_configs_[index]);
     nodes_[index]->Start();
     const auto node = nodes_[index];
     wait_threads_[index] = std::thread([node]() { node->Wait(); });
@@ -276,16 +276,16 @@ class RestartableCluster {
     }
   }
 
-  const std::vector<std::shared_ptr<RaftNode>>& Nodes() const { return nodes_; }
+  const std::vector<std::shared_ptr<MetadataNode>>& Nodes() const { return nodes_; }
 
  private:
   std::vector<NodeConfig> configs_;
   std::vector<snapshotConfig> snapshot_configs_;
-  std::vector<std::shared_ptr<RaftNode>> nodes_;
+  std::vector<std::shared_ptr<MetadataNode>> nodes_;
   std::vector<std::thread> wait_threads_;
 };
 
-std::string DescribeAllNodes(const std::vector<std::shared_ptr<RaftNode>>& nodes) {
+std::string DescribeAllNodes(const std::vector<std::shared_ptr<MetadataNode>>& nodes) {
   std::ostringstream oss;
   for (std::size_t i = 0; i < nodes.size(); ++i) {
     oss << "node[" << i << "] ";
@@ -299,11 +299,11 @@ std::string DescribeAllNodes(const std::vector<std::shared_ptr<RaftNode>>& nodes
   return oss.str();
 }
 
-std::shared_ptr<RaftNode> WaitForSingleLeader(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+std::shared_ptr<MetadataNode> WaitForSingleLeader(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                                               std::chrono::milliseconds timeout) {
   const auto deadline = Clock::now() + timeout;
   while (Clock::now() < deadline) {
-    std::shared_ptr<RaftNode> leader;
+    std::shared_ptr<MetadataNode> leader;
     int leader_count = 0;
 
     for (const auto& node : nodes) {
@@ -322,8 +322,8 @@ std::shared_ptr<RaftNode> WaitForSingleLeader(const std::vector<std::shared_ptr<
   return nullptr;
 }
 
-std::optional<std::size_t> FindNodeIndex(const std::vector<std::shared_ptr<RaftNode>>& nodes,
-                                         const std::shared_ptr<RaftNode>& target) {
+std::optional<std::size_t> FindNodeIndex(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
+                                         const std::shared_ptr<MetadataNode>& target) {
   for (std::size_t i = 0; i < nodes.size(); ++i) {
     if (nodes[i] == target) {
       return i;
@@ -333,8 +333,8 @@ std::optional<std::size_t> FindNodeIndex(const std::vector<std::shared_ptr<RaftN
 }
 
 std::optional<std::size_t> PickRunningFollowerIndex(
-    const std::vector<std::shared_ptr<RaftNode>>& nodes,
-    const std::shared_ptr<RaftNode>& leader) {
+    const std::vector<std::shared_ptr<MetadataNode>>& nodes,
+    const std::shared_ptr<MetadataNode>& leader) {
   for (std::size_t i = 0; i < nodes.size(); ++i) {
     if (nodes[i] && nodes[i] != leader) {
       return i;
@@ -367,7 +367,7 @@ std::optional<std::uint64_t> ExtractUintField(const std::string& describe,
   }
 }
 
-std::size_t CountNodesWithSnapshotAtLeast(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+std::size_t CountNodesWithSnapshotAtLeast(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                                           std::uint64_t minimum) {
   std::size_t count = 0;
   for (const auto& node : nodes) {
@@ -382,7 +382,7 @@ std::size_t CountNodesWithSnapshotAtLeast(const std::vector<std::shared_ptr<Raft
   return count;
 }
 
-bool WaitForSnapshotOnAtLeastNodes(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+bool WaitForSnapshotOnAtLeastNodes(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                                    std::uint64_t minimum_snapshot_index,
                                    std::size_t minimum_node_count,
                                    std::chrono::milliseconds timeout) {
@@ -396,7 +396,7 @@ bool WaitForSnapshotOnAtLeastNodes(const std::vector<std::shared_ptr<RaftNode>>&
   return false;
 }
 
-void WriteManyCommittedObjects(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+void WriteManyCommittedObjects(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                                const std::string& bucket,
                                const std::string& prefix,
                                int begin,
@@ -421,7 +421,7 @@ void WriteManyCommittedObjects(const std::vector<std::shared_ptr<RaftNode>>& nod
   }
 }
 
-void ExpectCommittedMetadataState(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+void ExpectCommittedMetadataState(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                                   const std::string& bucket,
                                   const std::string& prefix,
                                   const int visible_object_count,

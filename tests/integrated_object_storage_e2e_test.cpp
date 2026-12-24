@@ -1,5 +1,5 @@
-#include "raft/common/metadata_command.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_command.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "support/metadata_test_utils.h"
 #include "cluster/cluster_config.h"
 #include "store/placement/placement_manager.h"

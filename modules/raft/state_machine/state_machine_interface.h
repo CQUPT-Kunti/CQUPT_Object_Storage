@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace raftdemo
@@ -20,6 +21,13 @@ namespace raftdemo
         kNotFound = 4,
         kVersionMismatch = 5,
         kInternalError = 6
+    };
+
+    // 状态机当前已应用到内存快照中的日志边界（用于快照恢复后的边界核验）。
+    struct AppliedBoundary
+    {
+        std::uint64_t index{0};
+        std::uint64_t term{0};
     };
 
     struct SnapshotResult
@@ -50,5 +58,11 @@ namespace raftdemo
 
         virtual SnapshotResult SaveSnapshot(const std::string &file_path) const = 0;
         virtual SnapshotResult LoadSnapshot(const std::string &file_path) = 0;
+
+        // 可选：状态机恢复快照后报告自身实际应用边界；返回 nullopt 表示由 Core 信任快照元数据。
+        virtual std::optional<AppliedBoundary> GetAppliedBoundary() const
+        {
+            return std::nullopt;
+        }
     };
 } // namespace raftdemo

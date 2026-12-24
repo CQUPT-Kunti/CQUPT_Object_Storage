@@ -31,10 +31,7 @@ namespace raftdemo
 {
 
   class RaftServiceImpl;
-  class MetadataServiceImpl;
   class Replicator;
-  class MetadataStateMachine;
-  class StrongConsistencyMetadataStateMachine;
 
   enum class Role
   {
@@ -208,7 +205,7 @@ namespace raftdemo
     RaftNode(NodeConfig config, std::unique_ptr<IStateMachine> state_machine);
     RaftNode(NodeConfig config, snapshotConfig snapshot_config,
              std::unique_ptr<IStateMachine> state_machine);
-    ~RaftNode();
+    virtual ~RaftNode();
 
     void Start();
     void Stop();
@@ -222,11 +219,11 @@ namespace raftdemo
 
     std::string Describe() const;
     ProposeResult Propose(const Command &command);
-    ProposeResult ProposeMetadata(const std::string &metadata_command_data);
-    MetadataStateMachine *GetMetadataStateMachineV2();
-    const MetadataStateMachine *GetMetadataStateMachineV2() const;
-    StrongConsistencyMetadataStateMachine *GetMetadataStateMachine();
-    const StrongConsistencyMetadataStateMachine *GetMetadataStateMachine() const;
+    // 通用状态机视图：仅供装配层取回自己注入的状态机实例，Core 不解释其具体类型。
+    IStateMachine *GetStateMachine();
+    const IStateMachine *GetStateMachine() const;
+    // 注册快照数据格式校验器；由应用装配层提供具体业务格式校验，Core 默认不做格式假设。
+    void SetSnapshotFormatValidator(SnapshotFormatValidator validator);
     NodeStatusSnapshot GetStatusSnapshot() const;
     NodeMetricsSnapshot GetMetricsSnapshot() const;
     // 运行时 membership 诊断接口：显式区分 committed voters 与 runtime learners。
@@ -246,6 +243,13 @@ namespace raftdemo
     AddLearnerProposalResult PromoteReadyLearnerBatch(
         const AddLearnerProposalRequest &request);
     bool IsRunning() const;
+
+  protected:
+    // 应用装配层在 Core 注册完 RaftService 后扩展注册自己的 gRPC 服务。
+    virtual void RegisterApplicationServices(grpc::ServerBuilder &builder)
+    {
+      (void)builder;
+    }
 
   private:
     enum class ReplicationOutcome
@@ -279,21 +283,6 @@ namespace raftdemo
       std::uint64_t failure_count{0};
       std::uint64_t total_latency_us{0};
       std::uint64_t max_latency_us{0};
-    };
-
-    struct MetadataProposalTracker
-    {
-      std::mutex mu;
-      std::condition_variable cv;
-      std::string fingerprint;
-      bool completed{false};
-      ProposeResult result;
-    };
-
-    struct CompletedMetadataProposal
-    {
-      std::string fingerprint;
-      ProposeResult result;
     };
 
     struct PendingAddLearnerProposal
@@ -381,20 +370,6 @@ namespace raftdemo
         std::chrono::steady_clock::time_point deadline);
     void AdvanceCommitIndexUnlocked();
     ApplyResult ApplyCommittedEntries();
-    void ExecuteMetadataProposal(
-        const std::string &request_id,
-        const std::string &metadata_command_data,
-        std::shared_ptr<MetadataProposalTracker> tracker);
-    bool WaitForMetadataProposalTracker(
-        const std::shared_ptr<MetadataProposalTracker> &tracker,
-        std::chrono::steady_clock::time_point deadline,
-        ProposeResult *result) const;
-    void CompleteMetadataProposal(
-        const std::string &request_id,
-        const std::shared_ptr<MetadataProposalTracker> &tracker,
-        const std::string &fingerprint,
-        const ProposeResult &result);
-    void PruneCompletedMetadataProposalsLocked();
     bool PersistStateLocked(std::string *reason);
     bool ProposeNoOpEntry();
     bool IsAtomicBatchPromotionCommand(const std::string &command_data) const;
@@ -476,17 +451,11 @@ namespace raftdemo
     std::atomic<bool> running_{false};
 
     std::unique_ptr<RaftServiceImpl> service_;
-    std::unique_ptr<MetadataServiceImpl> metadata_service_;
     std::unique_ptr<grpc::Server> server_;
 
     std::mutex apply_mu_;
     std::vector<PendingAddLearnerProposal> pending_add_learner_proposals_;
     std::optional<std::uint64_t> inflight_atomic_batch_promotion_log_index_;
-    std::unordered_map<std::string, std::shared_ptr<MetadataProposalTracker>>
-        metadata_inflight_proposals_;
-    std::unordered_map<std::string, CompletedMetadataProposal>
-        metadata_completed_proposals_;
-    std::vector<std::string> metadata_completed_proposal_order_;
     std::unique_ptr<IStateMachine> state_machine_;
     std::unique_ptr<IRaftStorage> storage_;
     std::unique_ptr<ISnapshotStorage> snapshot_storage_;

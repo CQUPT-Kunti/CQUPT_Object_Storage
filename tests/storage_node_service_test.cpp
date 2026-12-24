@@ -18,9 +18,9 @@
 
 #include <grpcpp/grpcpp.h>
 
-#include "raft/common/metadata_command.h"
-#include "raft/metadata/metadata_query.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_command.h"
+#include "raft/metadata_app/metadata_query.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "store/chunk/local_disk_chunk_store.h"
 #include "store/index/chunk_index.h"
 #include "store/node/storage_node_registry.h"

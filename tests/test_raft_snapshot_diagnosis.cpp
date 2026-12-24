@@ -19,7 +19,7 @@
 #include "metadata_raft_test_utils.h"
 #include "raft/common/config.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
+#include "raft/metadata_app/metadata_node.h"
 
 namespace raftdemo {
 namespace {
@@ -54,7 +54,7 @@ bool Contains(const std::string& text, const std::string& needle) {
   return text.find(needle) != std::string::npos;
 }
 
-bool IsLeaderNode(const std::shared_ptr<RaftNode>& node) {
+bool IsLeaderNode(const std::shared_ptr<MetadataNode>& node) {
   return node && Contains(node->Describe(), "role=Leader");
 }
 
@@ -123,7 +123,7 @@ void AddDeletedObject(MetadataRecoveryExpectation* expectation,
 }
 
 std::string DescribeMetadataOnAllNodes(
-    const std::vector<std::shared_ptr<RaftNode>>& nodes,
+    const std::vector<std::shared_ptr<MetadataNode>>& nodes,
     const MetadataRecoveryExpectation& expectation) {
   std::ostringstream oss;
   for (std::size_t i = 0; i < nodes.size(); ++i) {
@@ -199,7 +199,7 @@ std::string DescribeMetadataOnAllNodes(
   return oss.str();
 }
 
-void AssertExactMetadataFacts(const std::shared_ptr<RaftNode>& node,
+void AssertExactMetadataFacts(const std::shared_ptr<MetadataNode>& node,
                               const MetadataRecoveryExpectation& expectation) {
   ASSERT_NE(node, nullptr);
   const MetadataStateMachine* state_machine = node->GetMetadataStateMachineV2();
@@ -459,7 +459,7 @@ class TestCluster {
     wait_threads_.clear();
 
     for (std::size_t i = 0; i < configs_.size(); ++i) {
-      nodes_.push_back(std::make_shared<RaftNode>(configs_[i], snapshot_configs_[i]));
+      nodes_.push_back(std::make_shared<MetadataNode>(configs_[i], snapshot_configs_[i]));
     }
     wait_threads_.resize(nodes_.size());
 
@@ -479,7 +479,7 @@ class TestCluster {
     wait_threads_.resize(configs_.size());
 
     ASSERT_LT(index, configs_.size());
-    nodes_[index] = std::make_shared<RaftNode>(configs_[index], snapshot_configs_[index]);
+    nodes_[index] = std::make_shared<MetadataNode>(configs_[index], snapshot_configs_[index]);
     nodes_[index]->Start();
     const auto node = nodes_[index];
     wait_threads_[index] = std::thread([node]() { node->Wait(); });
@@ -520,22 +520,22 @@ class TestCluster {
       wait_threads_.resize(configs_.size());
     }
 
-    nodes_[index] = std::make_shared<RaftNode>(configs_[index], snapshot_configs_[index]);
+    nodes_[index] = std::make_shared<MetadataNode>(configs_[index], snapshot_configs_[index]);
     nodes_[index]->Start();
     const auto node = nodes_[index];
     wait_threads_[index] = std::thread([node]() { node->Wait(); });
   }
 
-  const std::vector<std::shared_ptr<RaftNode>>& Nodes() const { return nodes_; }
+  const std::vector<std::shared_ptr<MetadataNode>>& Nodes() const { return nodes_; }
 
  private:
   std::vector<NodeConfig> configs_;
   std::vector<snapshotConfig> snapshot_configs_;
-  std::vector<std::shared_ptr<RaftNode>> nodes_;
+  std::vector<std::shared_ptr<MetadataNode>> nodes_;
   std::vector<std::thread> wait_threads_;
 };
 
-std::string DescribeAllNodes(const std::vector<std::shared_ptr<RaftNode>>& nodes) {
+std::string DescribeAllNodes(const std::vector<std::shared_ptr<MetadataNode>>& nodes) {
   std::ostringstream oss;
   for (std::size_t i = 0; i < nodes.size(); ++i) {
     oss << "node[" << i << "] ";
@@ -558,13 +558,13 @@ bool IsExcluded(std::size_t index, const std::vector<std::size_t>& excluded) {
   return false;
 }
 
-std::shared_ptr<RaftNode> WaitForSingleLeader(
-    const std::vector<std::shared_ptr<RaftNode>>& nodes,
+std::shared_ptr<MetadataNode> WaitForSingleLeader(
+    const std::vector<std::shared_ptr<MetadataNode>>& nodes,
     std::chrono::milliseconds timeout,
     const std::vector<std::size_t>& excluded = {}) {
   const auto deadline = Clock::now() + timeout;
   while (Clock::now() < deadline) {
-    std::shared_ptr<RaftNode> leader;
+    std::shared_ptr<MetadataNode> leader;
     int leader_count = 0;
 
     for (std::size_t i = 0; i < nodes.size(); ++i) {
@@ -586,8 +586,8 @@ std::shared_ptr<RaftNode> WaitForSingleLeader(
   return nullptr;
 }
 
-std::size_t FindNodeIndex(const std::vector<std::shared_ptr<RaftNode>>& nodes,
-                          const std::shared_ptr<RaftNode>& target) {
+std::size_t FindNodeIndex(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
+                          const std::shared_ptr<MetadataNode>& target) {
   for (std::size_t i = 0; i < nodes.size(); ++i) {
     if (nodes[i] == target) {
       return i;
@@ -596,7 +596,7 @@ std::size_t FindNodeIndex(const std::vector<std::shared_ptr<RaftNode>>& nodes,
   return nodes.size();
 }
 
-bool WaitForNodeFieldAtLeast(const std::shared_ptr<RaftNode>& node,
+bool WaitForNodeFieldAtLeast(const std::shared_ptr<MetadataNode>& node,
                              const std::string& field_name,
                              std::uint64_t minimum,
                              std::chrono::milliseconds timeout) {
@@ -613,7 +613,7 @@ bool WaitForNodeFieldAtLeast(const std::shared_ptr<RaftNode>& node,
   return false;
 }
 
-bool ProposeWithRetry(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+bool ProposeWithRetry(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                       const MetadataCommand& command,
                       std::chrono::milliseconds timeout,
                       ProposeResult* final_result,
@@ -626,7 +626,7 @@ bool ProposeWithRetry(const std::vector<std::shared_ptr<RaftNode>>& nodes,
       excluded);
 }
 
-void CreateBucketOrFail(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+void CreateBucketOrFail(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                         const std::string& request_id,
                         const std::vector<std::size_t>& excluded = {}) {
   ProposeResult result;
@@ -641,7 +641,7 @@ void CreateBucketOrFail(const std::vector<std::shared_ptr<RaftNode>>& nodes,
       << ", message=" << result.message;
 }
 
-void WriteManyCommittedObjects(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+void WriteManyCommittedObjects(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                                const std::string& prefix,
                                int count,
                                const std::vector<std::size_t>& excluded = {}) {
@@ -663,7 +663,7 @@ void WriteManyCommittedObjects(const std::vector<std::shared_ptr<RaftNode>>& nod
   }
 }
 
-void CreateCommitDeleteObject(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+void CreateCommitDeleteObject(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                               const std::string& object_key,
                               const std::string& object_id,
                               const std::string& request_prefix,
@@ -787,13 +787,13 @@ TEST_F(RaftSnapshotDiagnosisTest, RestartedSingleNodeLoadsSnapshotAndTailLogsWit
   cluster.StartOnly(target_index);
 
   ASSERT_TRUE(test::WaitUntilAllMetadataRecoveryMatches(
-      std::vector<std::shared_ptr<RaftNode>>{cluster.Nodes()[target_index]},
+      std::vector<std::shared_ptr<MetadataNode>>{cluster.Nodes()[target_index]},
       expectation,
       std::chrono::seconds(3)))
       << "snapshot-covered metadata or post-snapshot tail metadata was not restored. "
       << "Suspect startup snapshot loading or replay boundary in raft_node.cpp.\n"
       << DescribeMetadataOnAllNodes(
-             std::vector<std::shared_ptr<RaftNode>>{cluster.Nodes()[target_index]},
+             std::vector<std::shared_ptr<MetadataNode>>{cluster.Nodes()[target_index]},
              expectation);
   AssertExactMetadataFacts(cluster.Nodes()[target_index], expectation);
 
@@ -843,14 +843,14 @@ TEST_F(RaftSnapshotDiagnosisTest, CompactedClusterReplicatesNewLogAfterRestarted
   cluster.RestartNode(restarted_index);
 
   ASSERT_TRUE(test::WaitUntilAllMetadataRecoveryMatches(
-      std::vector<std::shared_ptr<RaftNode>>{cluster.Nodes()[restarted_index]},
+      std::vector<std::shared_ptr<MetadataNode>>{cluster.Nodes()[restarted_index]},
       expectation,
       std::chrono::seconds(10)))
       << "restarted compacted node failed local recovery. "
       << "Run RestartedSingleNodeLoadsSnapshotAndTailLogsWithoutPeers first; "
       << "suspect raft_node.cpp startup recovery or raft_storage.cpp.\n"
       << DescribeMetadataOnAllNodes(
-             std::vector<std::shared_ptr<RaftNode>>{cluster.Nodes()[restarted_index]},
+             std::vector<std::shared_ptr<MetadataNode>>{cluster.Nodes()[restarted_index]},
              expectation);
   AssertExactMetadataFacts(cluster.Nodes()[restarted_index], expectation);
 
@@ -967,7 +967,7 @@ TEST_F(RaftSnapshotDiagnosisTest,
   cluster.StartOnly(leader_index);
 
   ASSERT_TRUE(test::WaitUntilAllCommittedObject(
-      std::vector<std::shared_ptr<RaftNode>>{cluster.Nodes()[leader_index]},
+      std::vector<std::shared_ptr<MetadataNode>>{cluster.Nodes()[leader_index]},
       kDiagnosisBucket,
       ObjectKey("corrupted_fallback", 5),
       ObjectId("corrupted_fallback", 5),
@@ -977,10 +977,10 @@ TEST_F(RaftSnapshotDiagnosisTest,
       << "snapshot-covered metadata was not restored after rejecting the corrupted newest "
          "snapshot.\n"
       << DescribeMetadataOnAllNodes(
-             std::vector<std::shared_ptr<RaftNode>>{cluster.Nodes()[leader_index]},
+             std::vector<std::shared_ptr<MetadataNode>>{cluster.Nodes()[leader_index]},
              expectation);
   ASSERT_TRUE(test::WaitUntilAllCommittedObject(
-      std::vector<std::shared_ptr<RaftNode>>{cluster.Nodes()[leader_index]},
+      std::vector<std::shared_ptr<MetadataNode>>{cluster.Nodes()[leader_index]},
       kDiagnosisBucket,
       ObjectKey("corrupted_fallback", 44),
       ObjectId("corrupted_fallback", 44),
@@ -990,17 +990,17 @@ TEST_F(RaftSnapshotDiagnosisTest,
       << "restart did not replay committed log entries after rejecting the corrupted newest "
          "snapshot. Suspect trusted snapshot fallback or startup log replay.\n"
       << DescribeMetadataOnAllNodes(
-             std::vector<std::shared_ptr<RaftNode>>{cluster.Nodes()[leader_index]},
+             std::vector<std::shared_ptr<MetadataNode>>{cluster.Nodes()[leader_index]},
              expectation);
   ASSERT_TRUE(test::WaitUntilAllDeletedObjectHidden(
-      std::vector<std::shared_ptr<RaftNode>>{cluster.Nodes()[leader_index]},
+      std::vector<std::shared_ptr<MetadataNode>>{cluster.Nodes()[leader_index]},
       kDiagnosisBucket,
       "corrupted_deleted",
       "corrupted-deleted-object",
       80,
       std::chrono::seconds(5)))
       << DescribeMetadataOnAllNodes(
-             std::vector<std::shared_ptr<RaftNode>>{cluster.Nodes()[leader_index]},
+             std::vector<std::shared_ptr<MetadataNode>>{cluster.Nodes()[leader_index]},
              expectation);
   const MetadataStateMachine* restarted_state_machine =
       cluster.Nodes()[leader_index]->GetMetadataStateMachineV2();
@@ -1081,13 +1081,13 @@ TEST_F(RaftSnapshotDiagnosisTest,
   cluster.StartOnly(leader_index);
 
   ASSERT_TRUE(test::WaitUntilAllMetadataRecoveryMatches(
-      std::vector<std::shared_ptr<RaftNode>>{cluster.Nodes()[leader_index]},
+      std::vector<std::shared_ptr<MetadataNode>>{cluster.Nodes()[leader_index]},
       expectation,
       std::chrono::seconds(5)))
       << "restart did not replay committed log tail after skipping metadata-mismatched visible "
          "snapshot. Suspect trusted snapshot selection or startup replay.\n"
       << DescribeMetadataOnAllNodes(
-             std::vector<std::shared_ptr<RaftNode>>{cluster.Nodes()[leader_index]},
+             std::vector<std::shared_ptr<MetadataNode>>{cluster.Nodes()[leader_index]},
              expectation);
   AssertExactMetadataFacts(cluster.Nodes()[leader_index], expectation);
 

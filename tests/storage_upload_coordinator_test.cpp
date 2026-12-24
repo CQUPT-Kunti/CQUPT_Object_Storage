@@ -5,8 +5,8 @@
 #include <string>
 #include <vector>
 
-#include "raft/metadata/metadata_query.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_query.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "store/chunk/local_disk_chunk_store.h"
 #include "store/maintenance/garbage_collector.h"
 #include "store/placement/replica_policy.h"

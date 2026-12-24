@@ -9,7 +9,7 @@
 
 ## Responsibilities
 
-- 初始化和停止 gRPC server、注册 RaftService/MetadataService 适配器
+- 初始化和停止 gRPC server、注册 RaftService；通过 `RegisterApplicationServices` 钩子允许应用层扩展注册自己的服务
 - 初始化每个 peer 的 channel/stub 并维护 `PeerClient`
 - 封装带 deadline 的共识 RPC 发送与响应/错误处理
 - 提供节点地址解析 helper
@@ -18,7 +18,7 @@
 
 - 不负责 RPC handler 的选举/复制/快照业务语义（分别在 `election/`、`replication/`、`snapshot/`）
 - 不负责 protobuf schema（在 `proto/`）
-- 不负责 gRPC service adapter 的实现细节（当前仍在 `service/`）
+- 不负责 gRPC service adapter 的实现细节（Raft 在 `service/`，业务在各自应用层）
 
 ## Dependencies
 

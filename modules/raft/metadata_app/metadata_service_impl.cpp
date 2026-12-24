@@ -1,4 +1,4 @@
-#include "raft/service/metadata_service_impl.h"
+#include "raft/metadata_app/metadata_service_impl.h"
 
 #include "metadata.pb.h"
 
@@ -12,11 +12,11 @@
 #include <type_traits>
 #include <utility>
 
-#include "raft/common/metadata_command.h"
-#include "raft/common/metadata_result.h"
-#include "raft/metadata/metadata_command_types.h"
-#include "raft/core/raft_node.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_command.h"
+#include "raft/metadata_app/metadata_result.h"
+#include "raft/metadata_app/metadata_command_types.h"
+#include "raft/metadata_app/metadata_node.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 
 namespace raftdemo
 {
@@ -1181,7 +1181,7 @@ namespace raftdemo
 
   } // namespace
 
-  MetadataServiceImpl::MetadataServiceImpl(RaftNode &node)
+  MetadataServiceImpl::MetadataServiceImpl(MetadataNode &node)
       : node_(node)
   {
   }

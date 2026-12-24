@@ -17,7 +17,7 @@
 
 #include "raft/common/config.h"
 #include "raft/runtime/logging.h"
-#include "raft/core/raft_node.h"
+#include "raft/metadata_app/metadata_node.h"
 
 namespace raftdemo
 {
@@ -303,7 +303,7 @@ int main(int argc, char **argv)
 
         PrintConfigSummary(config_path, node_config, snapshot_config);
 
-        auto node = std::make_shared<RaftNode>(node_config, snapshot_config);
+        auto node = std::make_shared<MetadataNode>(node_config, snapshot_config);
         node->Start();
 
         const auto print_interval =

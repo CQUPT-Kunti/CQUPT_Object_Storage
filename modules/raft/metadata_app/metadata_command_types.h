@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "raft/metadata/metadata_records.h"
+#include "raft/metadata_app/metadata_records.h"
 
 namespace raftdemo
 {

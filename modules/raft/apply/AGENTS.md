@@ -17,7 +17,7 @@
 ## Out of Scope
 
 - 不负责 commit_index 计算（在 `replication/raft_replication.cpp`）
-- 不负责状态机 `MetadataStateMachine` 内部实现（在 `state_machine/`）
+- 不负责具体业务状态机实现（在 `metadata_app/` 或外部业务模块）
 - 不负责快照 worker 执行（在 `snapshot/`）
 
 ## Dependencies

@@ -7,10 +7,10 @@
 #include <thread>
 #include <vector>
 
-#include "raft/common/metadata_command.h"
+#include "raft/metadata_app/metadata_command.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_node.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "support/metadata_test_utils.h"
 
 namespace raftdemo::test
@@ -48,14 +48,14 @@ namespace raftdemo::test
     }
 
     inline ProposeResult ProposeMetadataCommand(
-        const std::shared_ptr<RaftNode> &leader,
+        const std::shared_ptr<MetadataNode> &leader,
         const MetadataCommand &command)
     {
         return leader->ProposeMetadata(SerializeMetadataCommand(command));
     }
 
     inline bool ProposeMetadataCommandWithRetry(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const MetadataCommand &command,
         const std::chrono::milliseconds timeout,
         ProposeResult *final_result = nullptr,
@@ -117,7 +117,7 @@ namespace raftdemo::test
     }
 
     inline bool ProposeCreateBucketWithRetry(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const std::string &bucket,
         const std::string &request_id,
         const std::chrono::milliseconds timeout,
@@ -133,7 +133,7 @@ namespace raftdemo::test
     }
 
     inline bool ProposeCreateCommitObjectWithRetry(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const std::string &bucket,
         const std::string &object_key,
         const std::string &object_id,
@@ -181,7 +181,7 @@ namespace raftdemo::test
     }
 
     inline bool WaitUntilAllCommittedObject(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const std::string &bucket,
         const std::string &object_key,
         const std::string &object_id,
@@ -265,7 +265,7 @@ namespace raftdemo::test
     }
 
     inline bool WaitUntilAllDeletedObjectHidden(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const std::string &bucket,
         const std::string &object_key,
         const std::string &object_id,
@@ -359,7 +359,7 @@ namespace raftdemo::test
     }
 
     inline bool WaitUntilAllListObjectsMatch(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const std::string &bucket,
         const std::string &prefix,
         const std::vector<std::string> &expected_keys,
@@ -431,7 +431,7 @@ namespace raftdemo::test
     }
 
     inline bool WaitUntilAllMetadataRecoveryMatches(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const MetadataRecoveryExpectation &expectation,
         const std::chrono::milliseconds timeout,
         const std::vector<std::size_t> &excluded = {})

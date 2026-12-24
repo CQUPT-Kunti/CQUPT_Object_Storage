@@ -20,8 +20,8 @@
 #include "metadata_raft_test_utils.h"
 #include "raft/common/config.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_node.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "view/view_registry.h"
 
 namespace raftdemo
@@ -177,7 +177,7 @@ namespace raftdemo
             return false;
         }
 
-        bool IsLeaderNode(const std::shared_ptr<RaftNode> &node)
+        bool IsLeaderNode(const std::shared_ptr<MetadataNode> &node)
         {
             return node != nullptr && Contains(node->Describe(), "role=Leader");
         }
@@ -585,7 +585,7 @@ namespace raftdemo
                 {
                     NodeRuntime runtime;
                     runtime.node_id = cfg.node_id;
-                    runtime.node = std::make_shared<RaftNode>(cfg, snapshot_config_);
+                    runtime.node = std::make_shared<MetadataNode>(cfg, snapshot_config_);
                     nodes_.push_back(std::move(runtime));
                 }
             }
@@ -627,13 +627,13 @@ namespace raftdemo
                 runtime.running = false;
             }
 
-            std::shared_ptr<RaftNode> WaitForSingleLeader(
+            std::shared_ptr<MetadataNode> WaitForSingleLeader(
                 const std::chrono::milliseconds timeout) const
             {
                 const auto deadline = Clock::now() + timeout;
                 while (Clock::now() < deadline)
                 {
-                    std::shared_ptr<RaftNode> leader;
+                    std::shared_ptr<MetadataNode> leader;
                     std::size_t leader_count = 0;
                     for (const auto &runtime : nodes_)
                     {
@@ -772,7 +772,7 @@ namespace raftdemo
                 return result;
             }
 
-            std::shared_ptr<RaftNode> Node(const std::size_t index) const
+            std::shared_ptr<MetadataNode> Node(const std::size_t index) const
             {
                 return nodes_.at(index).node;
             }
@@ -808,7 +808,7 @@ namespace raftdemo
             struct NodeRuntime
             {
                 int node_id{0};
-                std::shared_ptr<RaftNode> node;
+                std::shared_ptr<MetadataNode> node;
                 std::thread thread;
                 bool running{false};
             };
@@ -885,7 +885,7 @@ namespace raftdemo
         }
 
         bool WaitForLearnerReplicationProgress(
-            const std::shared_ptr<RaftNode> &leader,
+            const std::shared_ptr<MetadataNode> &leader,
             const int learner_raft_id,
             const std::uint64_t minimum_match_index,
             const std::chrono::milliseconds timeout,
@@ -933,7 +933,7 @@ namespace raftdemo
         }
 
         bool WaitForPendingObjectToRemainInvisible(
-            const std::shared_ptr<RaftNode> &node,
+            const std::shared_ptr<MetadataNode> &node,
             const std::string &bucket,
             const std::string &object_key,
             const std::string &object_id,
@@ -1138,7 +1138,7 @@ namespace raftdemo
         class StandaloneNodeRunner
         {
         public:
-            explicit StandaloneNodeRunner(std::shared_ptr<RaftNode> node)
+            explicit StandaloneNodeRunner(std::shared_ptr<MetadataNode> node)
                 : node_(std::move(node))
             {
             }
@@ -1173,13 +1173,13 @@ namespace raftdemo
                 }
             }
 
-            const std::shared_ptr<RaftNode> &Node() const
+            const std::shared_ptr<MetadataNode> &Node() const
             {
                 return node_;
             }
 
         private:
-            std::shared_ptr<RaftNode> node_;
+            std::shared_ptr<MetadataNode> node_;
             std::thread thread_;
         };
 
@@ -3089,7 +3089,7 @@ namespace raftdemo
             const snapshotConfig learner_snapshot_config =
                 MakeDisabledSnapshotConfig(root_ / "learner_snapshots_t076");
             StandaloneNodeRunner learner_runner(
-                std::make_shared<RaftNode>(learner_config, learner_snapshot_config));
+                std::make_shared<MetadataNode>(learner_config, learner_snapshot_config));
 
             raft::JoinMetadataClusterRequest join_request =
                 MakeJoinMetadataClusterRequest("req-join-t076-learner",
@@ -3240,7 +3240,7 @@ namespace raftdemo
             const snapshotConfig learner_snapshot_config =
                 MakeDisabledSnapshotConfig(root_ / "learner_snapshots_t084");
             StandaloneNodeRunner learner_runner(
-                std::make_shared<RaftNode>(learner_config, learner_snapshot_config));
+                std::make_shared<MetadataNode>(learner_config, learner_snapshot_config));
 
             raft::JoinMetadataClusterRequest join_request =
                 MakeJoinMetadataClusterRequest("req-join-t084-learner",
@@ -3432,7 +3432,7 @@ namespace raftdemo
             WriteStructuredLearnerIdentity(first_learner_config);
             const snapshotConfig first_learner_snapshot_config =
                 MakeDisabledSnapshotConfig(root_ / "learner_snapshots_t078_a");
-            StandaloneNodeRunner first_learner_runner(std::make_shared<RaftNode>(
+            StandaloneNodeRunner first_learner_runner(std::make_shared<MetadataNode>(
                 first_learner_config,
                 first_learner_snapshot_config));
 
@@ -3447,7 +3447,7 @@ namespace raftdemo
             WriteStructuredLearnerIdentity(second_learner_config);
             const snapshotConfig second_learner_snapshot_config =
                 MakeDisabledSnapshotConfig(root_ / "learner_snapshots_t078_b");
-            StandaloneNodeRunner second_learner_runner(std::make_shared<RaftNode>(
+            StandaloneNodeRunner second_learner_runner(std::make_shared<MetadataNode>(
                 second_learner_config,
                 second_learner_snapshot_config));
 
@@ -3794,7 +3794,7 @@ namespace raftdemo
             WriteStructuredLearnerIdentity(first_learner_config);
             const snapshotConfig first_learner_snapshot_config =
                 MakeDisabledSnapshotConfig(root_ / "learner_snapshots_t079_a");
-            StandaloneNodeRunner first_learner_runner(std::make_shared<RaftNode>(
+            StandaloneNodeRunner first_learner_runner(std::make_shared<MetadataNode>(
                 first_learner_config,
                 first_learner_snapshot_config));
 
@@ -3809,7 +3809,7 @@ namespace raftdemo
             WriteStructuredLearnerIdentity(second_learner_config);
             const snapshotConfig second_learner_snapshot_config =
                 MakeDisabledSnapshotConfig(root_ / "learner_snapshots_t079_b");
-            StandaloneNodeRunner second_learner_runner(std::make_shared<RaftNode>(
+            StandaloneNodeRunner second_learner_runner(std::make_shared<MetadataNode>(
                 second_learner_config,
                 second_learner_snapshot_config));
 

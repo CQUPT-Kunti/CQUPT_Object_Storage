@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "raft/snapshot/snapshot_storage.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 
 namespace raftdemo {
 namespace {
@@ -200,6 +201,7 @@ class SnapshotStorageReliabilityTest : public ::testing::Test {
     input_dir_ = root_ / "input_snapshots";
     std::filesystem::create_directories(input_dir_);
     storage_ = CreateFileSnapshotStorage(snapshot_dir_.string(), "snapshot");
+    storage_->SetFormatValidator(MakeMetadataSnapshotFormatValidator());
   }
 
   void TearDown() override {

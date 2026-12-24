@@ -2,7 +2,7 @@
 #include "cluster/node_identity.h"
 #include "metadata.grpc.pb.h"
 #include "raft/common/config.h"
-#include "raft/core/raft_node.h"
+#include "raft/metadata_app/metadata_node.h"
 #include "view/view_client.h"
 
 #include <grpcpp/grpcpp.h>
@@ -1304,7 +1304,7 @@ namespace
     bool EnsureRegisteredWithViewNode(
         const clusterdemo::ClusterConfig &config,
         const MetadataNodeStartupConfig &startup,
-        const std::shared_ptr<raftdemo::RaftNode> &node,
+        const std::shared_ptr<raftdemo::MetadataNode> &node,
         ViewRegistrationTarget *target)
     {
         if (node == nullptr || target == nullptr)
@@ -1361,7 +1361,7 @@ namespace
 
     void SendHeartbeatToViewNode(const clusterdemo::ClusterConfig &config,
                                  const MetadataNodeStartupConfig &startup,
-                                 const std::shared_ptr<raftdemo::RaftNode> &node,
+                                 const std::shared_ptr<raftdemo::MetadataNode> &node,
                                  ViewRegistrationTarget *target)
     {
         if (node == nullptr || target == nullptr)
@@ -1558,10 +1558,10 @@ namespace
         std::vector<ViewRegistrationTarget> view_targets =
             BuildViewTargets(*loaded_config.config);
 
-        std::shared_ptr<raftdemo::RaftNode> node;
+        std::shared_ptr<raftdemo::MetadataNode> node;
         try
         {
-            node = std::make_shared<raftdemo::RaftNode>(node_config, snapshot_config);
+            node = std::make_shared<raftdemo::MetadataNode>(node_config, snapshot_config);
             node->Start();
         }
         catch (const std::exception &ex)

@@ -20,8 +20,8 @@
 
 #include "raft/common/config.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_node.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "raft/snapshot/snapshot_storage.h"
 #include "support/metadata_test_utils.h"
 
@@ -62,12 +62,12 @@ namespace raftdemo::test
         return text.find(needle) != std::string::npos;
     }
 
-    inline bool IsLeaderNode(const std::shared_ptr<RaftNode> &node)
+    inline bool IsLeaderNode(const std::shared_ptr<MetadataNode> &node)
     {
         return node && Contains(node->Describe(), "role=Leader");
     }
 
-    inline std::string DescribeCluster(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    inline std::string DescribeCluster(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                        const std::vector<std::size_t> &excluded = {})
     {
         std::ostringstream oss;
@@ -227,18 +227,18 @@ namespace raftdemo::test
     }
 
     inline const MetadataStateMachine *GetMetadataStateMachine(
-        const std::shared_ptr<RaftNode> &node)
+        const std::shared_ptr<MetadataNode> &node)
     {
         return node == nullptr ? nullptr : node->GetMetadataStateMachineV2();
     }
 
-    inline ProposeResult ProposeMetadataBridgeCommand(const std::shared_ptr<RaftNode> &leader,
+    inline ProposeResult ProposeMetadataBridgeCommand(const std::shared_ptr<MetadataNode> &leader,
                                                       const MetadataCommand &command)
     {
         return leader->ProposeMetadata(raftdemo::SerializeMetadataCommand(command));
     }
 
-    inline bool EnsureSyntheticBucket(const std::shared_ptr<RaftNode> &leader,
+    inline bool EnsureSyntheticBucket(const std::shared_ptr<MetadataNode> &leader,
                                       ProposeResult *last_result)
     {
         const MetadataStateMachine *state_machine = GetMetadataStateMachine(leader);
@@ -320,7 +320,7 @@ namespace raftdemo::test
         return !object.has_value() || object->IsDeleted();
     }
 
-    inline bool ApplySyntheticMetadataMutation(const std::shared_ptr<RaftNode> &leader,
+    inline bool ApplySyntheticMetadataMutation(const std::shared_ptr<MetadataNode> &leader,
                                                const SyntheticMetadataMutation &command,
                                                ProposeResult *last_result)
     {
@@ -798,7 +798,7 @@ namespace raftdemo::test
 
             for (std::size_t i = 0; i < configs_.size(); ++i)
             {
-                nodes_.push_back(std::make_shared<RaftNode>(configs_[i], snapshot_configs_[i]));
+                nodes_.push_back(std::make_shared<MetadataNode>(configs_[i], snapshot_configs_[i]));
             }
             wait_threads_.resize(nodes_.size());
 
@@ -859,18 +859,18 @@ namespace raftdemo::test
                 wait_threads_.resize(configs_.size());
             }
 
-            nodes_[index] = std::make_shared<RaftNode>(configs_[index], snapshot_configs_[index]);
+            nodes_[index] = std::make_shared<MetadataNode>(configs_[index], snapshot_configs_[index]);
             nodes_[index]->Start();
             const auto node = nodes_[index];
             wait_threads_[index] = std::thread([node]() { node->Wait(); });
         }
 
-        const std::vector<std::shared_ptr<RaftNode>> &Nodes() const { return nodes_; }
+        const std::vector<std::shared_ptr<MetadataNode>> &Nodes() const { return nodes_; }
 
     private:
         std::vector<NodeConfig> configs_;
         std::vector<snapshotConfig> snapshot_configs_;
-        std::vector<std::shared_ptr<RaftNode>> nodes_;
+        std::vector<std::shared_ptr<MetadataNode>> nodes_;
         std::vector<std::thread> wait_threads_;
     };
 
@@ -886,15 +886,15 @@ namespace raftdemo::test
         return false;
     }
 
-    inline std::shared_ptr<RaftNode> WaitForSingleLeader(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    inline std::shared_ptr<MetadataNode> WaitForSingleLeader(
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const std::chrono::milliseconds timeout,
         const std::vector<std::size_t> &excluded = {})
     {
         const auto deadline = Clock::now() + timeout;
         while (Clock::now() < deadline)
         {
-            std::shared_ptr<RaftNode> leader;
+            std::shared_ptr<MetadataNode> leader;
             int leader_count = 0;
 
             for (std::size_t i = 0; i < nodes.size(); ++i)
@@ -920,8 +920,8 @@ namespace raftdemo::test
         return nullptr;
     }
 
-    inline std::size_t FindNodeIndex(const std::vector<std::shared_ptr<RaftNode>> &nodes,
-                                     const std::shared_ptr<RaftNode> &target)
+    inline std::size_t FindNodeIndex(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
+                                     const std::shared_ptr<MetadataNode> &target)
     {
         for (std::size_t i = 0; i < nodes.size(); ++i)
         {
@@ -933,8 +933,8 @@ namespace raftdemo::test
         return nodes.size();
     }
 
-    inline std::size_t PickFollowerIndex(const std::vector<std::shared_ptr<RaftNode>> &nodes,
-                                         const std::shared_ptr<RaftNode> &leader)
+    inline std::size_t PickFollowerIndex(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
+                                         const std::shared_ptr<MetadataNode> &leader)
     {
         for (std::size_t i = 0; i < nodes.size(); ++i)
         {
@@ -948,14 +948,14 @@ namespace raftdemo::test
 
     struct StableLeaderObservation
     {
-        std::shared_ptr<RaftNode> leader;
+        std::shared_ptr<MetadataNode> leader;
         std::size_t leader_index{0};
         int stable_observations{0};
         std::string diagnostics;
     };
 
     inline std::optional<StableLeaderObservation> WaitForStableLeader(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const std::chrono::milliseconds timeout,
         const std::vector<std::size_t> &excluded = {},
         const int required_observations = 3)
@@ -968,7 +968,7 @@ namespace raftdemo::test
 
         while (Clock::now() < deadline)
         {
-            std::shared_ptr<RaftNode> leader;
+            std::shared_ptr<MetadataNode> leader;
             std::size_t leader_index = nodes.size();
             int leader_count = 0;
 
@@ -1036,7 +1036,7 @@ namespace raftdemo::test
         return std::nullopt;
     }
 
-    inline bool WaitForSyntheticObjectOnNode(const std::shared_ptr<RaftNode> &node,
+    inline bool WaitForSyntheticObjectOnNode(const std::shared_ptr<MetadataNode> &node,
                                              const std::string &key,
                                              const std::string &expected_value,
                                              const std::chrono::milliseconds timeout,
@@ -1080,7 +1080,7 @@ namespace raftdemo::test
     }
 
     inline bool WaitForSyntheticObjectOnAll(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const std::string &key,
         const std::string &expected_value,
         const std::chrono::milliseconds timeout,
@@ -1144,7 +1144,7 @@ namespace raftdemo::test
     }
 
     inline bool WaitForSyntheticObjectMissingOnAll(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const std::string &key,
         const std::chrono::milliseconds timeout,
         const std::vector<std::size_t> &excluded = {},
@@ -1203,7 +1203,7 @@ namespace raftdemo::test
         return false;
     }
 
-    inline bool WaitForNodeFieldAtLeast(const std::shared_ptr<RaftNode> &node,
+    inline bool WaitForNodeFieldAtLeast(const std::shared_ptr<MetadataNode> &node,
                                         const std::string &field_name,
                                         const std::uint64_t minimum,
                                         const std::chrono::milliseconds timeout,
@@ -1246,7 +1246,7 @@ namespace raftdemo::test
     }
 
     inline bool WaitForOrderedCommitApplyAtLeast(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const std::uint64_t minimum_index,
         const std::chrono::milliseconds timeout,
         std::string *diagnostics = nullptr,
@@ -1320,7 +1320,7 @@ namespace raftdemo::test
         return false;
     }
 
-    inline bool ProposeWithRetry(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    inline bool ProposeWithRetry(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                  const SyntheticMetadataMutation &command,
                                  const std::chrono::milliseconds timeout,
                                  ProposeResult *final_result,
@@ -1434,7 +1434,7 @@ namespace raftdemo::test
         return false;
     }
 
-    inline void WriteSyntheticObjects(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    inline void WriteSyntheticObjects(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                       const std::string &prefix,
                                       const int count,
                                       const std::vector<std::size_t> &excluded = {})

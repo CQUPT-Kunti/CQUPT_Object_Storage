@@ -1,4 +1,4 @@
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "support/metadata_test_utils.h"
 
 #include "common.pb.h"

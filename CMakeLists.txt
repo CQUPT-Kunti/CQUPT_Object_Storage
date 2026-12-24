@@ -60,7 +60,8 @@ function(raft_add_optional_app_target target_name source_file)
   add_executable(${target_name} ${source_file})
   target_link_libraries(${target_name}
     PRIVATE
-      raft_core
+      raft_metadata_app
+      storage_modules
       ${optional_private_libs}
   )
 endfunction()
@@ -379,7 +380,70 @@ else()
   message(STATUS "CQUPT_RDMA=OFF: using unavailable RDMA backend")
 endif()
 
+set(RAFT_CORE_SOURCES
+  modules/raft/runtime/min_heap_timer.cpp
+  modules/raft/runtime/thread_pool.cpp
+  modules/raft/common/command.cpp
+  modules/raft/core/raft_node.cpp
+  modules/raft/core/raft_node_internal.cpp
+  modules/raft/core/raft_membership.cpp
+  modules/raft/election/raft_election.cpp
+  modules/raft/log/raft_log.cpp
+  modules/raft/proposal/raft_proposal.cpp
+  modules/raft/apply/raft_apply.cpp
+  modules/raft/snapshot/raft_snapshot.cpp
+  modules/raft/transport/raft_transport.cpp
+  modules/raft/replication/raft_replication.cpp
+  modules/raft/service/raft_service_impl.cpp
+  modules/raft/storage/raft_storage.cpp
+  modules/raft/snapshot/snapshot_storage.cpp
+  modules/raft/replication/replicator.cpp
+)
+
+# 纯共识内核：不包含任何业务实现，不链接业务 proto。
 add_library(raft_core
+  ${RAFT_CORE_SOURCES}
+)
+
+target_include_directories(raft_core
+  PUBLIC
+    ${PROJECT_INCLUDE_DIR}
+  PRIVATE
+    ${GENERATED_DIR}
+)
+
+target_link_libraries(raft_core
+  PUBLIC
+    raft_proto
+  PRIVATE
+    Threads::Threads
+)
+
+# Metadata 业务装配层：业务编解码、幂等、状态机、RPC 服务与 MetadataNode。
+add_library(raft_metadata_app
+  modules/raft/metadata_app/metadata_node.cpp
+  modules/raft/metadata_app/metadata_command.cpp
+  modules/raft/metadata_app/metadata_service_impl.cpp
+  modules/raft/metadata_app/metadata_state_machine.cpp
+)
+
+target_include_directories(raft_metadata_app
+  PUBLIC
+    ${PROJECT_INCLUDE_DIR}
+  PRIVATE
+    ${GENERATED_DIR}
+)
+
+target_link_libraries(raft_metadata_app
+  PUBLIC
+    raft_core
+    metadata_proto
+  PRIVATE
+    Threads::Threads
+)
+
+# 既有对象存储 / 视图 / 集群辅助源码（阶段 1 暂保持独立目标，避免与纯共识内核混在一起）。
+set(RAFT_STORAGE_MODULE_SOURCES
   modules/store/common/store_types.cpp
   modules/store/chunk/chunk_store.cpp
   modules/store/chunk/local_disk_chunk_store.cpp
@@ -397,30 +461,10 @@ add_library(raft_core
   modules/store/placement/replica_policy.cpp
   modules/store/runtime/storage_executor.cpp
   modules/store/upload/upload_coordinator.cpp
-  modules/raft/runtime/min_heap_timer.cpp
-  modules/raft/runtime/thread_pool.cpp
-  modules/raft/common/command.cpp
-  modules/raft/common/metadata_command.cpp
-  modules/raft/core/raft_node.cpp
-  modules/raft/core/raft_node_internal.cpp
-  modules/raft/core/raft_membership.cpp
-  modules/raft/election/raft_election.cpp
-  modules/raft/log/raft_log.cpp
-  modules/raft/proposal/raft_proposal.cpp
-  modules/raft/apply/raft_apply.cpp
-  modules/raft/snapshot/raft_snapshot.cpp
-  modules/raft/transport/raft_transport.cpp
-  modules/raft/replication/raft_replication.cpp
-  modules/raft/service/raft_service_impl.cpp
-  modules/raft/service/metadata_service_impl.cpp
-  modules/raft/state_machine/metadata_state_machine.cpp
-  modules/raft/storage/raft_storage.cpp
-  modules/raft/snapshot/snapshot_storage.cpp
-  modules/raft/replication/replicator.cpp
 )
 
 # 008 规划模块占位：
-# 仅在未来源文件实际落地时，才把 cluster / view / store/transfer 接入 `raft_core`。
+# 仅在未来源文件实际落地时，才把 cluster / view / store/transfer 接入目标。
 # 这样当前不会因为规划路径尚未实现而导致 configure / build 失败。
 set(RAFT_008_PLANNED_CORE_SOURCES
   modules/cluster/cluster_config.cpp
@@ -437,28 +481,25 @@ raft_collect_existing_sources(RAFT_008_EXISTING_CORE_SOURCES
   ${RAFT_008_PLANNED_CORE_SOURCES}
 )
 
-if(RAFT_008_EXISTING_CORE_SOURCES)
-  target_sources(raft_core
-    PRIVATE
-      ${RAFT_008_EXISTING_CORE_SOURCES}
-  )
-else()
-  message(STATUS "008 planned raft_core sources are not present yet; keep placeholder wiring only")
-endif()
+add_library(storage_modules
+  ${RAFT_STORAGE_MODULE_SOURCES}
+  ${RAFT_008_EXISTING_CORE_SOURCES}
+)
 
-target_include_directories(raft_core
+target_include_directories(storage_modules
   PUBLIC
     ${PROJECT_INCLUDE_DIR}
   PRIVATE
     ${GENERATED_DIR}
 )
 
-target_link_libraries(raft_core
+target_link_libraries(storage_modules
   PUBLIC
-    raft_proto
-    storage_node_proto
-  PRIVATE
+    raft_core
     metadata_proto
+    storage_node_proto
+    view_proto
+  PRIVATE
     Threads::Threads
 )
 
@@ -468,7 +509,7 @@ add_executable(raft_demo
 
 target_link_libraries(raft_demo
   PRIVATE
-    raft_core
+    raft_metadata_app
 )
 
 add_executable(raft_metadata_client

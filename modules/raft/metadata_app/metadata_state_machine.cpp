@@ -1,9 +1,10 @@
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -16,6 +17,121 @@ namespace raftdemo
     namespace
     {
         constexpr const char *kInternalNoOpCommand = "__raft_internal_noop__";
+        constexpr std::uint32_t kMetadataStateMachineSnapshotMagicV2 = 0x4D445332U; // "MDS2"
+        constexpr std::uint32_t kMetadataStateMachineSnapshotVersionV2 = 2U;
+
+        template <typename T>
+        bool ReadSnapshotPod(std::ifstream &in, T *value, std::string *error)
+        {
+            static_assert(std::is_trivially_copyable_v<T>, "T must be trivially copyable");
+            if (value == nullptr)
+            {
+                if (error != nullptr)
+                {
+                    *error = "ReadPod target must not be null";
+                }
+                return false;
+            }
+            in.read(reinterpret_cast<char *>(value), sizeof(T));
+            if (!in)
+            {
+                if (error != nullptr)
+                {
+                    *error = in.eof() ? "unexpected EOF" : "read binary field failed";
+                }
+                return false;
+            }
+            return true;
+        }
+
+        bool ValidateMetadataSnapshotFile(const std::string &data_path_text,
+                                          const std::uint64_t expected_index,
+                                          const std::uint64_t expected_term,
+                                          std::string *error)
+        {
+            const std::filesystem::path data_path(data_path_text);
+            std::ifstream in(data_path, std::ios::binary);
+            if (!in.is_open())
+            {
+                if (error != nullptr)
+                {
+                    *error = "open snapshot data file for metadata boundary diagnosis failed: " +
+                             data_path.string();
+                }
+                return false;
+            }
+
+            std::uint32_t magic = 0;
+            if (!ReadSnapshotPod(in, &magic, nullptr))
+            {
+                return true;
+            }
+            if (magic != kMetadataStateMachineSnapshotMagicV2)
+            {
+                return true;
+            }
+
+            std::uint32_t version = 0;
+            std::uint64_t last_applied_index = 0;
+            std::uint64_t last_applied_term = 0;
+            std::uint64_t bucket_count = 0;
+            std::uint64_t object_count = 0;
+            std::uint64_t object_index_count = 0;
+            std::uint64_t chunk_ref_index_count = 0;
+            std::uint64_t request_count = 0;
+            std::uint64_t request_fingerprint_count = 0;
+            std::uint64_t tombstone_count = 0;
+
+            std::string read_error;
+            if (!ReadSnapshotPod(in, &version, &read_error) ||
+                !ReadSnapshotPod(in, &last_applied_index, &read_error) ||
+                !ReadSnapshotPod(in, &last_applied_term, &read_error) ||
+                !ReadSnapshotPod(in, &bucket_count, &read_error) ||
+                !ReadSnapshotPod(in, &object_count, &read_error) ||
+                !ReadSnapshotPod(in, &object_index_count, &read_error) ||
+                !ReadSnapshotPod(in, &chunk_ref_index_count, &read_error) ||
+                !ReadSnapshotPod(in, &request_count, &read_error) ||
+                !ReadSnapshotPod(in, &request_fingerprint_count, &read_error) ||
+                !ReadSnapshotPod(in, &tombstone_count, &read_error))
+            {
+                if (error != nullptr)
+                {
+                    *error = "metadata snapshot header truncated or unreadable: data_path=" +
+                             data_path.string() + ", detail=" + read_error;
+                }
+                return false;
+            }
+
+            if (version != kMetadataStateMachineSnapshotVersionV2)
+            {
+                if (error != nullptr)
+                {
+                    std::ostringstream oss;
+                    oss << "metadata snapshot version mismatch: data_path=" << data_path.string()
+                        << ", expected_version=" << kMetadataStateMachineSnapshotVersionV2
+                        << ", actual_version=" << version;
+                    *error = oss.str();
+                }
+                return false;
+            }
+
+            if (last_applied_index != expected_index || last_applied_term != expected_term)
+            {
+                if (error != nullptr)
+                {
+                    std::ostringstream oss;
+                    oss << "metadata snapshot boundary mismatch: data_path=" << data_path.string()
+                        << ", meta_last_included_index=" << expected_index
+                        << ", meta_last_included_term=" << expected_term
+                        << ", metadata_last_applied_index=" << last_applied_index
+                        << ", metadata_last_applied_term=" << last_applied_term;
+                    *error = oss.str();
+                }
+                return false;
+            }
+
+            return true;
+        }
         constexpr std::uint32_t kStrongConsistencyMetadataSnapshotMagic = 0x4D445331U; // "MDS1"
         constexpr std::uint32_t kMetadataStateMachineSnapshotMagic = 0x4D445332U;      // "MDS2"
         constexpr std::uint32_t kStrongConsistencyMetadataSnapshotVersion = 1U;
@@ -55,19 +171,7 @@ namespace raftdemo
                 return false;
             }
 
-            if (ParseMetadataCommand(command_data, command))
-            {
-                return true;
-            }
-
-            Command wrapped_command;
-            if (!Command::Deserialize(command_data, &wrapped_command) ||
-                wrapped_command.type != CommandType::kMetadata)
-            {
-                return false;
-            }
-
-            return ParseMetadataCommand(wrapped_command.metadata_payload, command);
+            return ParseMetadataCommand(command_data, command);
         }
 
         RequestRecord MakeAppliedRequestRecord(const MetadataCommand &command,
@@ -1104,6 +1208,26 @@ namespace raftdemo
         }
     } // namespace
 
+    SnapshotFormatValidator MakeMetadataSnapshotFormatValidator()
+    {
+        return [](const std::string &data_path,
+                  const std::uint64_t last_included_index,
+                  const std::uint64_t last_included_term,
+                  std::string *error)
+        {
+            return ValidateMetadataSnapshotFile(data_path,
+                                                last_included_index,
+                                                last_included_term,
+                                                error);
+        };
+    }
+
+    std::optional<AppliedBoundary> MetadataStateMachine::GetAppliedBoundary() const
+    {
+        std::shared_lock<std::shared_mutex> lk(mu_);
+        return AppliedBoundary{last_applied_index_, last_applied_term_};
+    }
+
     ApplyResult MetadataStateMachine::Apply(std::uint64_t index,
                                             std::uint64_t term,
                                             const std::string &command_data)
@@ -2117,21 +2241,9 @@ namespace raftdemo
                                                              const std::string &command_data)
     {
         MetadataCommand command;
-        std::string metadata_payload = command_data;
-        if (!ParseMetadataCommand(metadata_payload, &command))
+        if (!ParseMetadataCommand(command_data, &command))
         {
-            Command wrapped_command;
-            if (!Command::Deserialize(command_data, &wrapped_command) ||
-                wrapped_command.type != CommandType::kMetadata)
-            {
-                return MakeApplyFailure("failed to parse metadata command");
-            }
-
-            metadata_payload = wrapped_command.metadata_payload;
-            if (!ParseMetadataCommand(metadata_payload, &command))
-            {
-                return MakeApplyFailure("failed to parse metadata command");
-            }
+            return MakeApplyFailure("failed to parse metadata command");
         }
 
         std::string validation_error;

@@ -10,8 +10,8 @@
 #include <utility>
 #include <vector>
 
-#include "raft/metadata/metadata_command_types.h"
-#include "raft/metadata/metadata_query.h"
+#include "raft/metadata_app/metadata_command_types.h"
+#include "raft/metadata_app/metadata_query.h"
 
 namespace raftdemo
 {

@@ -14,9 +14,9 @@
 #include <vector>
 
 #include "raft/common/config.h"
-#include "raft/common/metadata_command.h"
+#include "raft/metadata_app/metadata_command.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
+#include "raft/metadata_app/metadata_node.h"
 #include "raft/storage/raft_storage.h"
 #include "metadata_raft_test_utils.h"
 
@@ -113,7 +113,7 @@ namespace raftdemo
         threads.clear();
       }
 
-      std::vector<std::shared_ptr<RaftNode>> nodes;
+      std::vector<std::shared_ptr<MetadataNode>> nodes;
       std::vector<std::thread> threads;
     };
 
@@ -150,7 +150,7 @@ namespace raftdemo
       fs::path root_;
     };
 
-    std::string DescribeAllNodes(const std::vector<std::shared_ptr<RaftNode>> &nodes)
+    std::string DescribeAllNodes(const std::vector<std::shared_ptr<MetadataNode>> &nodes)
     {
       std::ostringstream oss;
       for (std::size_t i = 0; i < nodes.size(); ++i)
@@ -168,13 +168,13 @@ namespace raftdemo
       return oss.str();
     }
 
-    bool IsLeaderNode(const std::shared_ptr<RaftNode> &node)
+    bool IsLeaderNode(const std::shared_ptr<MetadataNode> &node)
     {
       return node != nullptr && node->Describe().find("role=Leader") != std::string::npos;
     }
 
-    std::shared_ptr<RaftNode> WaitForLeader(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    std::shared_ptr<MetadataNode> WaitForLeader(
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         std::chrono::milliseconds timeout)
     {
       const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -406,7 +406,7 @@ namespace raftdemo
       for (const auto &cfg : configs)
       {
         cluster.nodes.push_back(
-            std::make_shared<RaftNode>(cfg, BuildPersistenceSnapshotConfig(test_root, cfg.node_id)));
+            std::make_shared<MetadataNode>(cfg, BuildPersistenceSnapshotConfig(test_root, cfg.node_id)));
       }
 
       cluster.threads.reserve(cluster.nodes.size());
@@ -429,7 +429,7 @@ namespace raftdemo
       }
     }
 
-    bool ProposeMetadataWithRetry(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    bool ProposeMetadataWithRetry(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                   const MetadataCommand &command,
                                   std::chrono::milliseconds timeout,
                                   ProposeResult *last_result = nullptr)
@@ -539,7 +539,7 @@ namespace raftdemo
       }
     }
 
-    void ExpectBoundaryMetadataState(const std::shared_ptr<RaftNode> &node,
+    void ExpectBoundaryMetadataState(const std::shared_ptr<MetadataNode> &node,
                                      const std::uint64_t expected_last_applied_index,
                                      const std::uint64_t expected_term,
                                      const bool expect_alpha_visible,
@@ -653,7 +653,7 @@ namespace raftdemo
       auto leader = WaitForLeader(cluster.nodes, 10s);
       ASSERT_NE(leader, nullptr) << DescribeAllNodes(cluster.nodes);
 
-      std::shared_ptr<RaftNode> follower;
+      std::shared_ptr<MetadataNode> follower;
       for (const auto &node : cluster.nodes)
       {
         if (node != leader)
@@ -703,7 +703,7 @@ namespace raftdemo
       follower->Stop();
       std::this_thread::sleep_for(1200ms);
 
-      std::vector<std::shared_ptr<RaftNode>> alive_nodes;
+      std::vector<std::shared_ptr<MetadataNode>> alive_nodes;
       for (const auto &node : cluster.nodes)
       {
         if (node != follower)
@@ -753,7 +753,7 @@ namespace raftdemo
         cluster.threads[follower_index].join();
       }
 
-      auto restarted_follower = std::make_shared<RaftNode>(
+      auto restarted_follower = std::make_shared<MetadataNode>(
           configs[follower_index],
           BuildPersistenceSnapshotConfig(scoped_dir.path(), configs[follower_index].node_id));
       cluster.nodes[follower_index] = restarted_follower;
@@ -791,7 +791,7 @@ namespace raftdemo
       config.data_dir = (scoped_dir.path() / "raft_data" / "node_1").string();
 
       const auto snapshot_config = BuildPersistenceSnapshotConfig(scoped_dir.path(), config.node_id);
-      auto node = std::make_shared<RaftNode>(config, snapshot_config);
+      auto node = std::make_shared<MetadataNode>(config, snapshot_config);
       std::thread worker([node]()
                          {
         node->Start();
@@ -855,7 +855,7 @@ namespace raftdemo
         worker.join();
       }
 
-      auto restarted = std::make_shared<RaftNode>(config, snapshot_config);
+      auto restarted = std::make_shared<MetadataNode>(config, snapshot_config);
       const NodeStatusSnapshot after_status = restarted->GetStatusSnapshot();
       const std::string after_description = restarted->Describe();
       int after_voted_for = -1;
@@ -954,7 +954,7 @@ namespace raftdemo
       ASSERT_TRUE(storage->Save(persisted, &error)) << error;
 
       const auto snapshot_config = BuildPersistenceSnapshotConfig(scoped_dir.path(), config.node_id);
-      auto restarted = std::make_shared<RaftNode>(config, snapshot_config);
+      auto restarted = std::make_shared<MetadataNode>(config, snapshot_config);
 
       const NodeStatusSnapshot status = restarted->GetStatusSnapshot();
       EXPECT_EQ(status.commit_index, 3U) << restarted->Describe();
@@ -1002,7 +1002,7 @@ namespace raftdemo
       ASSERT_FALSE(ec) << ec.message();
 
       const auto snapshot_config = BuildPersistenceSnapshotConfig(scoped_dir.path(), config.node_id);
-      auto restarted = std::make_shared<RaftNode>(config, snapshot_config);
+      auto restarted = std::make_shared<MetadataNode>(config, snapshot_config);
       const NodeStatusSnapshot status = restarted->GetStatusSnapshot();
       const std::string description = restarted->Describe();
       int voted_for = -1;
@@ -1036,7 +1036,7 @@ namespace raftdemo
       ASSERT_TRUE(storage->Save(persisted, &error)) << error;
 
       const auto snapshot_config = BuildPersistenceSnapshotConfig(scoped_dir.path(), config.node_id);
-      auto restarted = std::make_shared<RaftNode>(config, snapshot_config);
+      auto restarted = std::make_shared<MetadataNode>(config, snapshot_config);
       const NodeStatusSnapshot status = restarted->GetStatusSnapshot();
       const std::string description = restarted->Describe();
       int voted_for = -1;
@@ -1070,7 +1070,7 @@ namespace raftdemo
       ASSERT_TRUE(storage->Save(persisted, &error)) << error;
 
       const auto snapshot_config = BuildPersistenceSnapshotConfig(scoped_dir.path(), config.node_id);
-      auto restarted = std::make_shared<RaftNode>(config, snapshot_config);
+      auto restarted = std::make_shared<MetadataNode>(config, snapshot_config);
       const NodeStatusSnapshot status = restarted->GetStatusSnapshot();
       const std::string description = restarted->Describe();
 
@@ -1101,7 +1101,7 @@ namespace raftdemo
       ASSERT_TRUE(storage->Save(persisted, &error)) << error;
 
       const auto snapshot_config = BuildPersistenceSnapshotConfig(scoped_dir.path(), config.node_id);
-      auto restarted = std::make_shared<RaftNode>(config, snapshot_config);
+      auto restarted = std::make_shared<MetadataNode>(config, snapshot_config);
       const NodeStatusSnapshot status = restarted->GetStatusSnapshot();
       const std::string description = restarted->Describe();
 
@@ -1148,7 +1148,7 @@ namespace raftdemo
       ASSERT_FALSE(ec) << ec.message();
 
       const auto snapshot_config = BuildPersistenceSnapshotConfig(scoped_dir.path(), config.node_id);
-      auto restarted = std::make_shared<RaftNode>(config, snapshot_config);
+      auto restarted = std::make_shared<MetadataNode>(config, snapshot_config);
       const NodeStatusSnapshot status = restarted->GetStatusSnapshot();
       const std::string description = restarted->Describe();
       int voted_for = -1;
@@ -1246,7 +1246,7 @@ namespace raftdemo
                             "error should identify that the meta temp file sync boundary failed before the new hard-state publish became durable");
 
       const auto snapshot_config = BuildPersistenceSnapshotConfig(scoped_dir.path(), config.node_id);
-      auto restarted = std::make_shared<RaftNode>(config, snapshot_config);
+      auto restarted = std::make_shared<MetadataNode>(config, snapshot_config);
       const NodeStatusSnapshot status = restarted->GetStatusSnapshot();
       const std::string description = restarted->Describe();
       int voted_for = -1;
@@ -1311,7 +1311,7 @@ namespace raftdemo
       ASSERT_FALSE(ec) << ec.message();
 
       const auto snapshot_config = BuildPersistenceSnapshotConfig(scoped_dir.path(), config.node_id);
-      auto restarted = std::make_shared<RaftNode>(config, snapshot_config);
+      auto restarted = std::make_shared<MetadataNode>(config, snapshot_config);
       const NodeStatusSnapshot status = restarted->GetStatusSnapshot();
       const std::string description = restarted->Describe();
       int voted_for = -1;

@@ -20,11 +20,8 @@
 
 #include "raft/core/raft_node_internal.h"
 #include "raft/runtime/logging.h"
-#include "raft/common/metadata_command.h"
-#include "raft/service/metadata_service_impl.h"
 #include "raft/service/raft_service_impl.h"
 #include "raft/replication/replicator.h"
-#include "raft/state_machine/metadata_state_machine.h"
 #include "raft/snapshot/snapshot_storage.h"
 
 namespace raftdemo
@@ -34,12 +31,11 @@ namespace raftdemo
   void RaftNode::InitServer()
   {
     service_ = std::make_unique<RaftServiceImpl>(*this);
-    metadata_service_ = std::make_unique<MetadataServiceImpl>(*this);
 
     grpc::ServerBuilder builder;
     builder.AddListeningPort(config_.address, grpc::InsecureServerCredentials());
     builder.RegisterService(service_.get());
-    builder.RegisterService(metadata_service_.get());
+    RegisterApplicationServices(builder);
     server_ = builder.BuildAndStart();
     if (!server_)
     {

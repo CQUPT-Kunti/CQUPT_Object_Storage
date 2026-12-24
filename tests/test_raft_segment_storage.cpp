@@ -18,7 +18,7 @@
 #include "metadata_raft_test_utils.h"
 #include "raft/common/config.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
+#include "raft/metadata_app/metadata_node.h"
 #include "raft/storage/raft_storage.h"
 
 namespace raftdemo
@@ -397,7 +397,7 @@ namespace raftdemo
       EXPECT_EQ(loaded.log.back().command, expected.log.back().command);
     }
 
-    bool IsLeaderNode(const std::shared_ptr<RaftNode> &node)
+    bool IsLeaderNode(const std::shared_ptr<MetadataNode> &node)
     {
       return node != nullptr && Contains(node->Describe(), "role=Leader");
     }
@@ -519,7 +519,7 @@ namespace raftdemo
 
         for (std::size_t i = 0; i < configs_.size(); ++i)
         {
-          nodes_.push_back(std::make_shared<RaftNode>(configs_[i], snapshot_configs_[i]));
+          nodes_.push_back(std::make_shared<MetadataNode>(configs_[i], snapshot_configs_[i]));
         }
         wait_threads_.resize(nodes_.size());
 
@@ -554,16 +554,16 @@ namespace raftdemo
         wait_threads_.clear();
       }
 
-      const std::vector<std::shared_ptr<RaftNode>> &Nodes() const { return nodes_; }
+      const std::vector<std::shared_ptr<MetadataNode>> &Nodes() const { return nodes_; }
 
     private:
       std::vector<NodeConfig> configs_;
       std::vector<snapshotConfig> snapshot_configs_;
-      std::vector<std::shared_ptr<RaftNode>> nodes_;
+      std::vector<std::shared_ptr<MetadataNode>> nodes_;
       std::vector<std::thread> wait_threads_;
     };
 
-    std::string DescribeAllNodes(const std::vector<std::shared_ptr<RaftNode>> &nodes)
+    std::string DescribeAllNodes(const std::vector<std::shared_ptr<MetadataNode>> &nodes)
     {
       std::ostringstream oss;
       for (std::size_t i = 0; i < nodes.size(); ++i)
@@ -582,13 +582,13 @@ namespace raftdemo
       return oss.str();
     }
 
-    std::shared_ptr<RaftNode> WaitForSingleLeader(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    std::shared_ptr<MetadataNode> WaitForSingleLeader(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                                   std::chrono::milliseconds timeout)
     {
       const auto deadline = Clock::now() + timeout;
       while (Clock::now() < deadline)
       {
-        std::shared_ptr<RaftNode> leader;
+        std::shared_ptr<MetadataNode> leader;
         int leader_count = 0;
 
         for (const auto &node : nodes)
@@ -641,7 +641,7 @@ namespace raftdemo
       }
     }
 
-    std::size_t CountNodesWithSnapshotAtLeast(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    std::size_t CountNodesWithSnapshotAtLeast(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                               std::uint64_t minimum)
     {
       std::size_t count = 0;
@@ -660,7 +660,7 @@ namespace raftdemo
       return count;
     }
 
-    bool WaitForSnapshotOnAtLeastNodes(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    bool WaitForSnapshotOnAtLeastNodes(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                        std::uint64_t minimum_snapshot_index,
                                        std::size_t minimum_node_count,
                                        std::chrono::milliseconds timeout)
@@ -677,7 +677,7 @@ namespace raftdemo
       return false;
     }
 
-    void WriteManyCommittedObjects(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    void WriteManyCommittedObjects(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                    const std::string &bucket,
                                    const std::string &prefix,
                                    int count)
@@ -702,7 +702,7 @@ namespace raftdemo
       }
     }
 
-    void ExpectClusterMetadataState(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    void ExpectClusterMetadataState(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                     const std::string &bucket,
                                     const std::string &prefix,
                                     const int object_count,
@@ -819,7 +819,7 @@ namespace raftdemo
       const std::size_t original_segments = CountSegmentFiles(storage_root);
       ASSERT_GE(original_segments, 3U) << DescribeDirectoryTree(root_);
 
-      // Simulate RaftNode after snapshot compaction. Only records still present in
+      // Simulate MetadataNode after snapshot compaction. Only records still present in
       // PersistentRaftState::log are allowed to remain on disk.
       auto compacted = MakeState(1000, 1300);
       compacted.log.front().command = "snapshot-boundary-entry";

@@ -1,5 +1,5 @@
-#include "raft/common/metadata_command.h"
-#include "raft/common/metadata_result.h"
+#include "raft/metadata_app/metadata_command.h"
+#include "raft/metadata_app/metadata_result.h"
 
 #include <gtest/gtest.h>
 

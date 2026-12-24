@@ -1,24 +1,17 @@
 /*
-    提交给 Raft 的 metadata-only 命令封装。
-*/
+ * Raft 提案的通用命令封装。
+ * payload 为不透明二进制字节串，Raft Core 不解释其内容。
+ */
 
 #pragma once
 
 #include <string>
-#include <cstdint>
 
 namespace raftdemo
 {
-    enum class CommandType : uint8_t
-    {
-        kUnknown = 0,
-        kMetadata = 1,
-    };
-
     struct Command
     {
-        CommandType type{CommandType::kUnknown};
-        std::string metadata_payload;
+        std::string payload;
 
         bool IsValid() const;
         std::string Serialize() const;

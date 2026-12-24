@@ -13,10 +13,10 @@
 #include <thread>
 #include <vector>
 
-#include "raft/common/metadata_command.h"
+#include "raft/metadata_app/metadata_command.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_node.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 
 namespace raftdemo {
 namespace {
@@ -113,7 +113,7 @@ bool IsReplayOrNoopMessage(const std::string& message) {
          message.find("nothing to apply") != std::string::npos;
 }
 
-bool RunMetadataCommand(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+bool RunMetadataCommand(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                         const MetadataCommand& command,
                         const std::vector<std::size_t>& excluded,
                         StressExecutionState* state) {
@@ -130,7 +130,7 @@ bool RunMetadataCommand(const std::vector<std::shared_ptr<RaftNode>>& nodes,
   return true;
 }
 
-void RunConcurrentWriteWorkload(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+void RunConcurrentWriteWorkload(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                                 const MetadataStressWorkload& workload,
                                 const std::vector<std::size_t>& excluded,
                                 StressExecutionState* state) {
@@ -202,7 +202,7 @@ void RunConcurrentWriteWorkload(const std::vector<std::shared_ptr<RaftNode>>& no
   deleted_writer.join();
 }
 
-bool ObserveConsistentReadSnapshot(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+bool ObserveConsistentReadSnapshot(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                                    const std::string& bucket,
                                    const std::vector<std::string>& observed_keys,
                                    std::string* detail) {
@@ -284,7 +284,7 @@ MetadataRecoveryExpectation BuildExpectation(const MetadataStressWorkload& workl
   return expectation;
 }
 
-void ExpectRequestCountsUnchanged(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+void ExpectRequestCountsUnchanged(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                                   const MetadataRecoveryExpectation& expectation) {
   for (const auto& node : nodes) {
     ASSERT_NE(node, nullptr);

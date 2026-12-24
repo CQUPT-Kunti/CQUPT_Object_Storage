@@ -15,9 +15,9 @@ description: "Raft Core 10 阶段重构的有序实施任务"
 
 ## 阶段 0：现有 Raft 基线与现状冻结
 
-- [ ] T001 在 `baseline.md` 记录能力清单、可复跑测试清单、已知缺陷、Core 与 Metadata 的耦合点。依赖：无。完成：四类清单齐全且与源码定位对应。需求：NFR-001、SC-08。
+- [x] T001 在 `baseline.md` 记录能力清单、可复跑测试清单、已知缺陷、Core 与 Metadata 的耦合点。依赖：无。完成：四类清单齐全且与源码定位对应。需求：NFR-001、SC-08。
 - [ ] T002 记录旧路径行为快照（仅日志、快照加尾、落后副本、未完成成员变更），样本放仓库外临时目录。依赖：T001。完成：样本可由基线程序恢复并继续写入。需求：SC-13、SC-14。
-- [ ] T003 执行现有回归，记录摘要、命令、耗时、已有失败与未验证平台（不删不跳失败）。依赖：T001。完成：后续每阶段可对照此基线判断“不退化”。需求：NFR-004、SC-16。
+- [x] T003 执行现有回归，记录摘要、命令、耗时、已有失败与未验证平台（不删不跳失败）。依赖：T001。完成：后续每阶段可对照此基线判断“不退化”。需求：NFR-004、SC-16。
 
 ---
 
@@ -25,10 +25,10 @@ description: "Raft Core 10 阶段重构的有序实施任务"
 
 **目标**：Core 里没有 Metadata 依赖；业务经通用接口接入，原 Metadata 路径经适配仍可用。
 
-- [ ] T004 移除 `core/raft_node.h/.cpp` 的前置声明、`ProposeMetadata`、`GetMetadataStateMachine*`、`metadata_service_` 注册、`dynamic_cast<MetadataStateMachine>`；`RaftNode` 只持有外部注入的 `IStateMachine`，未注入时明确拒绝写入。依赖：T001。完成：Core 源码搜不到 Metadata 业务符号。需求：FR-001、FR-002、SC-01。
-- [ ] T005 通用接口：`IStateMachine::Apply` 接收不透明 payload，快照接口只表达成功/失败/损坏；Core 不再解释 payload 内容。依赖：T004。完成：写一个新 `IStateMachine` 不改 Core 即可接入。需求：FR-002、FR-014。
-- [ ] T006 建 `modules/raft/metadata_app/`，承接 Metadata 编解码、校验、幂等去重、结果解释、`MetadataService` RPC 注册与 `MetadataStateMachine` 实现。依赖：T004。完成：Core 不持有业务去重表、不注册业务 RPC。需求：FR-012、FR-014。
-- [ ] T007 新增 `test_raft_core_standalone`（仅链接 `raft_core`）：三条非 Metadata 载荷按相同顺序在所有副本应用；缺状态机拒绝写入；阶段 0 基线不退化。依赖：T004、T005、T006。完成：独立构建运行通过。需求：SC-01、SC-09。
+- [x] T004 移除 `core/raft_node.h/.cpp` 的前置声明、`ProposeMetadata`、`GetMetadataStateMachine*`、`metadata_service_` 注册、`dynamic_cast<MetadataStateMachine>`；`RaftNode` 只持有外部注入的 `IStateMachine`，未注入时明确拒绝写入。依赖：T001。完成：Core 源码搜不到 Metadata 业务符号。需求：FR-001、FR-002、SC-01。
+- [x] T005 通用接口：`IStateMachine::Apply` 接收不透明 payload，快照接口只表达成功/失败/损坏；Core 不再解释 payload 内容。依赖：T004。完成：写一个新 `IStateMachine` 不改 Core 即可接入。需求：FR-002、FR-014。
+- [x] T006 建 `modules/raft/metadata_app/`，承接 Metadata 编解码、校验、幂等去重、结果解释、`MetadataService` RPC 注册与 `MetadataStateMachine` 实现。依赖：T004。完成：Core 不持有业务去重表、不注册业务 RPC。需求：FR-012、FR-014。
+- [x] T007 新增 `test_raft_core_standalone`（仅链接 `raft_core`）：三条非 Metadata 载荷按相同顺序在所有副本应用；缺状态机拒绝写入；阶段 0 基线不退化。依赖：T004、T005、T006。完成：独立构建运行通过。需求：SC-01、SC-09。
 
 ---
 

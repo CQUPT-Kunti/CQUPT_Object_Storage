@@ -13,11 +13,11 @@
 #include <vector>
 
 #include "raft/common/config.h"
-#include "raft/common/metadata_command.h"
+#include "raft/metadata_app/metadata_command.h"
 #include "raft/runtime/logging.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_node.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "metadata_raft_test_utils.h"
 
 namespace raftdemo
@@ -69,7 +69,7 @@ namespace raftdemo
                 nodes.clear();
             }
 
-            std::vector<std::shared_ptr<RaftNode>> nodes;
+            std::vector<std::shared_ptr<MetadataNode>> nodes;
             std::vector<std::thread> threads;
         };
 
@@ -180,7 +180,7 @@ namespace raftdemo
 
             for (std::size_t i = 0; i < node_configs.size(); ++i)
             {
-                cluster.nodes.push_back(std::make_shared<RaftNode>(node_configs[i], snapshot_configs[i]));
+                cluster.nodes.push_back(std::make_shared<MetadataNode>(node_configs[i], snapshot_configs[i]));
             }
 
             for (const auto &node : cluster.nodes)
@@ -202,12 +202,12 @@ namespace raftdemo
             }
         }
 
-        bool IsLeaderNode(const std::shared_ptr<RaftNode> &node)
+        bool IsLeaderNode(const std::shared_ptr<MetadataNode> &node)
         {
             return node != nullptr && node->Describe().find("role=Leader") != std::string::npos;
         }
 
-        std::string DescribeCluster(const std::vector<std::shared_ptr<RaftNode>> &nodes)
+        std::string DescribeCluster(const std::vector<std::shared_ptr<MetadataNode>> &nodes)
         {
             std::ostringstream oss;
             for (std::size_t i = 0; i < nodes.size(); ++i)
@@ -231,14 +231,14 @@ namespace raftdemo
 
         struct StableLeaderObservation
         {
-            std::shared_ptr<RaftNode> leader;
+            std::shared_ptr<MetadataNode> leader;
             std::size_t leader_index{0};
             int stable_observations{0};
             std::string diagnostics;
         };
 
         std::optional<StableLeaderObservation> WaitForStableLeader(
-            const std::vector<std::shared_ptr<RaftNode>> &nodes,
+            const std::vector<std::shared_ptr<MetadataNode>> &nodes,
             std::chrono::milliseconds timeout,
             int required_observations = 3)
         {
@@ -250,7 +250,7 @@ namespace raftdemo
 
             while (std::chrono::steady_clock::now() < deadline)
             {
-                std::shared_ptr<RaftNode> leader;
+                std::shared_ptr<MetadataNode> leader;
                 std::size_t leader_index = nodes.size();
                 int leader_count = 0;
 
@@ -305,7 +305,7 @@ namespace raftdemo
             return std::nullopt;
         }
 
-        std::shared_ptr<RaftNode> WaitForLeader(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        std::shared_ptr<MetadataNode> WaitForLeader(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                                 std::chrono::milliseconds timeout)
         {
             const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -391,7 +391,7 @@ namespace raftdemo
             return false;
         }
 
-        bool ProposeWithStableLeaderRetry(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        bool ProposeWithStableLeaderRetry(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                           const Command &command,
                                           std::chrono::milliseconds timeout,
                                           ProposeResult *final_result,
@@ -487,7 +487,7 @@ namespace raftdemo
         }
 
         void LogClusterState(const std::string &title,
-                             const std::vector<std::shared_ptr<RaftNode>> &nodes)
+                             const std::vector<std::shared_ptr<MetadataNode>> &nodes)
         {
             Log("snapshot_recovery_gtest", title);
             for (const auto &node : nodes)

@@ -32,8 +32,6 @@ namespace raftdemo
     constexpr std::uint32_t kMetaVersion = 2U;
     constexpr std::uint32_t kLegacyMetaMagic = 0x53504D31U; // "SPM1"
     constexpr std::uint32_t kLegacyMetaVersion = 1U;
-    constexpr std::uint32_t kMetadataStateMachineSnapshotMagicV2 = 0x4D445332U; // "MDS2"
-    constexpr std::uint32_t kMetadataStateMachineSnapshotVersionV2 = 2U;
     constexpr const char *kSnapshotDataFileName = "data.bin";
     constexpr const char *kSnapshotMetaFileName = "__raft_snapshot_meta";
     constexpr const char *kSnapshotPrefix = "snapshot_";
@@ -233,7 +231,7 @@ namespace raftdemo
       {
         return false;
       }
-      // Defensive bound. Snapshot metadata should contain only a tiny filename.
+      // Defensive bound. Snapshot meta should contain only a tiny filename.
       if (size > 1024 * 1024)
       {
         if (error != nullptr)
@@ -569,97 +567,6 @@ namespace raftdemo
       {
         return false;
       }
-      return true;
-    }
-
-    bool ValidateMetadataSnapshotBoundaryIfPresent(const std::filesystem::path &data_path,
-                                                   const std::uint64_t expected_index,
-                                                   const std::uint64_t expected_term,
-                                                   std::string *error)
-    {
-      std::ifstream in(data_path, std::ios::binary);
-      if (!in.is_open())
-      {
-        if (error != nullptr)
-        {
-          *error = "open snapshot data file for metadata boundary diagnosis failed: " +
-                   data_path.string();
-        }
-        return false;
-      }
-
-      std::uint32_t magic = 0;
-      if (!ReadPod(in, &magic, nullptr))
-      {
-        // Non-metadata snapshots or extremely small inputs are left to the
-        // state machine layer; SnapshotStorage only adds metadata-specific
-        // diagnostics when the file declares the metadata V2 magic.
-        return true;
-      }
-      if (magic != kMetadataStateMachineSnapshotMagicV2)
-      {
-        return true;
-      }
-
-      std::uint32_t version = 0;
-      std::uint64_t last_applied_index = 0;
-      std::uint64_t last_applied_term = 0;
-      std::uint64_t bucket_count = 0;
-      std::uint64_t object_count = 0;
-      std::uint64_t object_index_count = 0;
-      std::uint64_t chunk_ref_index_count = 0;
-      std::uint64_t request_count = 0;
-      std::uint64_t request_fingerprint_count = 0;
-      std::uint64_t tombstone_count = 0;
-
-      std::string read_error;
-      if (!ReadPod(in, &version, &read_error) ||
-          !ReadPod(in, &last_applied_index, &read_error) ||
-          !ReadPod(in, &last_applied_term, &read_error) ||
-          !ReadPod(in, &bucket_count, &read_error) ||
-          !ReadPod(in, &object_count, &read_error) ||
-          !ReadPod(in, &object_index_count, &read_error) ||
-          !ReadPod(in, &chunk_ref_index_count, &read_error) ||
-          !ReadPod(in, &request_count, &read_error) ||
-          !ReadPod(in, &request_fingerprint_count, &read_error) ||
-          !ReadPod(in, &tombstone_count, &read_error))
-      {
-        if (error != nullptr)
-        {
-          *error = "metadata snapshot header truncated or unreadable: data_path=" +
-                   data_path.string() + ", detail=" + read_error;
-        }
-        return false;
-      }
-
-      if (version != kMetadataStateMachineSnapshotVersionV2)
-      {
-        if (error != nullptr)
-        {
-          std::ostringstream oss;
-          oss << "metadata snapshot version mismatch: data_path=" << data_path.string()
-              << ", expected_version=" << kMetadataStateMachineSnapshotVersionV2
-              << ", actual_version=" << version;
-          *error = oss.str();
-        }
-        return false;
-      }
-
-      if (last_applied_index != expected_index || last_applied_term != expected_term)
-      {
-        if (error != nullptr)
-        {
-          std::ostringstream oss;
-          oss << "metadata snapshot boundary mismatch: data_path=" << data_path.string()
-              << ", meta_last_included_index=" << expected_index
-              << ", meta_last_included_term=" << expected_term
-              << ", metadata_last_applied_index=" << last_applied_index
-              << ", metadata_last_applied_term=" << last_applied_term;
-          *error = oss.str();
-        }
-        return false;
-      }
-
       return true;
     }
 
@@ -1178,6 +1085,24 @@ namespace raftdemo
     return true;
   }
 
+  void FileSnapshotStorage::SetFormatValidator(SnapshotFormatValidator validator)
+  {
+    format_validator_ = std::move(validator);
+  }
+
+  bool FileSnapshotStorage::ValidateFormatIfConfigured(
+      const std::filesystem::path &data_path,
+      const std::uint64_t expected_index,
+      const std::uint64_t expected_term,
+      std::string *error) const
+  {
+    if (!format_validator_)
+    {
+      return true;
+    }
+    return format_validator_(data_path.string(), expected_index, expected_term, error);
+  }
+
   bool FileSnapshotStorage::ReadDirectorySnapshot(const std::filesystem::path &snapshot_dir,
                                                   SnapshotMeta *out_meta,
                                                   std::string *error)
@@ -1331,10 +1256,10 @@ namespace raftdemo
       }
       return false;
     }
-    if (!ValidateMetadataSnapshotBoundaryIfPresent(data_path,
-                                                   last_included_index,
-                                                   last_included_term,
-                                                   error))
+    if (!ValidateFormatIfConfigured(data_path,
+                                    last_included_index,
+                                    last_included_term,
+                                    error))
     {
       return false;
     }

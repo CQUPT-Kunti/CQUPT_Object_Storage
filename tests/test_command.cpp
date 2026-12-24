@@ -3,72 +3,40 @@
 #include <string>
 
 #include "raft/common/command.h"
-#include "support/metadata_test_utils.h"
 
 namespace raftdemo {
 namespace {
 
-std::string MakeSerializedMetadataPayload() {
-  return SerializeMetadataCommand(
-      test::MakeCreateBucketCommand("command-test-bucket",
-                                    "command-test-create-bucket-1"));
-}
-
-TEST(CommandTest, MetadataCommandSerializeAndDeserialize) {
-  const std::string payload = MakeSerializedMetadataPayload();
+TEST(CommandTest, BinaryPayloadRoundTrip) {
+  std::string payload;
+  payload.push_back('\x00');
+  payload.push_back('\xff');
+  payload.append("payload-with-|separators|and-utf8");
 
   Command cmd;
-  cmd.type = CommandType::kMetadata;
-  cmd.metadata_payload = payload;
+  cmd.payload = payload;
 
   EXPECT_TRUE(cmd.IsValid());
-  EXPECT_EQ(cmd.Serialize(), "META|" + std::to_string(payload.size()) + "|" + payload);
+  EXPECT_EQ(cmd.Serialize(), payload);
 
   Command parsed{};
   EXPECT_TRUE(Command::Deserialize(cmd.Serialize(), &parsed));
-  EXPECT_EQ(parsed.type, CommandType::kMetadata);
-  EXPECT_EQ(parsed.metadata_payload, payload);
+  EXPECT_EQ(parsed.payload, payload);
 }
 
-TEST(CommandTest, MetadataCommandKeepsExplicitPayloadSizeFraming) {
-  const std::string payload = "metadata|payload|with|separators";
-
+TEST(CommandTest, EmptyPayloadIsInvalid) {
   Command cmd;
-  cmd.type = CommandType::kMetadata;
-  cmd.metadata_payload = payload;
-
-  EXPECT_TRUE(cmd.IsValid());
-  EXPECT_TRUE(Command::Deserialize(cmd.Serialize(), &cmd));
-  EXPECT_EQ(cmd.metadata_payload, payload);
-}
-
-TEST(CommandTest, EmptyMetadataPayloadIsInvalid) {
-  Command cmd;
-  cmd.type = CommandType::kMetadata;
-  cmd.metadata_payload.clear();
-
-  EXPECT_FALSE(cmd.IsValid());
-}
-
-TEST(CommandTest, UnknownCommandIsInvalid) {
-  Command cmd;
-  cmd.type = CommandType::kUnknown;
-  cmd.metadata_payload = MakeSerializedMetadataPayload();
+  cmd.payload.clear();
 
   EXPECT_FALSE(cmd.IsValid());
   EXPECT_TRUE(cmd.Serialize().empty());
 }
 
-TEST(CommandTest, DeserializeRejectsBadInput) {
+TEST(CommandTest, DeserializeRejectsEmptyOrNull) {
   Command out{};
 
   EXPECT_FALSE(Command::Deserialize("", &out));
-  EXPECT_FALSE(Command::Deserialize("META|only_size", &out));
-  EXPECT_FALSE(Command::Deserialize("META|abc|payload", &out));
-  EXPECT_FALSE(Command::Deserialize("META|3|xy", &out));
-  EXPECT_FALSE(Command::Deserialize("UNKNOWN|x|1", &out));
-  EXPECT_FALSE(Command::Deserialize("LEGACY|x|1", &out));
-  EXPECT_FALSE(Command::Deserialize("META|1|x", nullptr));
+  EXPECT_FALSE(Command::Deserialize("payload", nullptr));
 }
 
 }  // namespace

@@ -16,6 +16,16 @@ endif()
 
 FetchContent_MakeAvailable(googletest)
 
+# 测试默认链接组合：纯共识内核 + Metadata 装配层 + 既有存储/视图模块。
+# 纯 Core 独立测试（test_raft_core_standalone）显式只链接 raft_core。
+add_library(cqupt_test_modules INTERFACE)
+target_link_libraries(cqupt_test_modules
+  INTERFACE
+    raft_core
+    raft_metadata_app
+    storage_modules
+)
+
 # CTest label contract for industrialization validation:
 # - platform-neutral:
 #   Cross-platform baseline regression. These tests can participate in the
@@ -117,7 +127,7 @@ function(add_raft_gtest target_name source_file test_labels)
 
   target_link_libraries(${target_name}
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -149,7 +159,7 @@ function(add_raft_gtest_sources target_name test_labels)
 
   target_link_libraries(${target_name}
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -201,7 +211,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/metadata_command_test.cpp")
 
   target_link_libraries(test_metadata_command
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -244,7 +254,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/metadata_snapshot_test.cpp")
 
   target_link_libraries(test_metadata_snapshot
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -328,7 +338,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/store_types_test.cpp")
 
   target_link_libraries(test_store_types
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -350,7 +360,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/store_durable_file_test.cpp")
 
   target_link_libraries(test_store_durable_file
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -372,7 +382,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/store_chunk_index_test.cpp")
 
   target_link_libraries(test_store_chunk_index
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -394,7 +404,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/store_executor_test.cpp")
 
   target_link_libraries(test_store_executor
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -416,7 +426,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/local_disk_chunk_store_test.cpp")
 
   target_link_libraries(test_local_disk_chunk_store
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -438,7 +448,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_node_recovery_test.cpp")
 
   target_link_libraries(test_storage_node_recovery
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -460,7 +470,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_cross_platform_durability_test.c
 
   target_link_libraries(test_storage_cross_platform_durability
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -483,7 +493,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_upload_integration_test.cpp")
 
   target_link_libraries(test_storage_upload_integration
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -505,7 +515,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_client_config_test.cpp")
 
   target_link_libraries(test_storage_client_config
     PRIVATE
-      raft_core
+      cqupt_test_modules
       view_proto
       metadata_proto
       storage_node_proto
@@ -533,7 +543,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/transfer_write_plan_test.cpp")
 
   target_link_libraries(test_transfer_write_plan
     PRIVATE
-      raft_core
+      cqupt_test_modules
       view_proto
       metadata_proto
       GTest::gtest_main
@@ -560,7 +570,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_read_integration_test.cpp")
 
   target_link_libraries(test_storage_read_integration
     PRIVATE
-      raft_core
+      cqupt_test_modules
       view_proto
       metadata_proto
       GTest::gtest_main
@@ -584,7 +594,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_delete_gc_test.cpp")
 
   target_link_libraries(test_storage_delete_gc
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -606,7 +616,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_scrub_repair_test.cpp")
 
   target_link_libraries(test_storage_scrub_repair
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -628,7 +638,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_rebalance_test.cpp")
 
   target_link_libraries(test_storage_rebalance
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -650,7 +660,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_delete_chunk_contract_test.cpp")
 
   target_link_libraries(test_storage_delete_chunk_contract
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -672,7 +682,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_garbage_collector_test.cpp")
 
   target_link_libraries(test_storage_garbage_collector
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -694,7 +704,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_write_chunk_contract_test.cpp")
 
   target_link_libraries(test_storage_write_chunk_contract
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -716,7 +726,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_read_chunk_contract_test.cpp")
 
   target_link_libraries(test_storage_read_chunk_contract
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -738,7 +748,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_node_service_test.cpp")
 
   target_link_libraries(test_storage_node_service
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -760,7 +770,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_node_client_test.cpp")
 
   target_link_libraries(test_storage_node_client
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -782,7 +792,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/store_placement_policy_test.cpp")
 
   target_link_libraries(test_store_placement_policy
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -804,7 +814,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/store_placement_manager_test.cpp")
 
   target_link_libraries(test_store_placement_manager
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -826,7 +836,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_heartbeat_registry_test.cpp")
 
   target_link_libraries(test_storage_heartbeat_registry
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -848,7 +858,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/store_concurrency_stress_test.cpp")
 
   target_link_libraries(test_store_concurrency_stress
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -870,7 +880,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage_upload_coordinator_test.cpp")
 
   target_link_libraries(test_storage_upload_coordinator
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -975,7 +985,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integrated_object_storage_recovery_test.
 
   target_link_libraries(test_integrated_object_storage_recovery
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -1006,7 +1016,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/integrated_object_storage_concurrency_te
 
   target_link_libraries(test_integrated_object_storage_concurrency
     PRIVATE
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -1088,7 +1098,7 @@ if (TARGET rdma_core AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/rdma_transport_cont
   target_link_libraries(rdma_transport_contract_test
     PRIVATE
       rdma_core
-      raft_core
+      cqupt_test_modules
       GTest::gtest_main
   )
 
@@ -1106,3 +1116,29 @@ if (TARGET rdma_core AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/rdma_transport_cont
 else()
   message(STATUS "Skip rdma_transport_contract_test: rdma_core target or rdma_transport_contract_test.cpp not found")
 endif()
+
+# =========================
+# Pure Core standalone test:
+# 仅链接 raft_core，不链接 metadata_app / 业务 proto，验证通用状态机接入与缺状态机拒绝。
+# =========================
+add_executable(test_raft_core_standalone
+  test_raft_core_standalone.cpp
+)
+
+target_link_libraries(test_raft_core_standalone
+  PRIVATE
+    raft_core
+    GTest::gtest_main
+)
+
+target_include_directories(test_raft_core_standalone
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+gtest_discover_tests(test_raft_core_standalone
+  DISCOVERY_TIMEOUT 60
+  DISCOVERY_MODE PRE_TEST
+  PROPERTIES
+    LABELS "platform-neutral"
+)

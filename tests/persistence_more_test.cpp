@@ -12,7 +12,7 @@
 #include "metadata_raft_test_utils.h"
 #include "raft/common/config.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
+#include "raft/metadata_app/metadata_node.h"
 #include "raft/runtime/logging.h"
 
 namespace raftdemo {
@@ -25,7 +25,7 @@ using test::MetadataRecoveryExpectation;
 constexpr const char* kManualBucket = "manual-restart-bucket";
 
 struct RunningCluster {
-  std::vector<std::shared_ptr<RaftNode>> nodes;
+  std::vector<std::shared_ptr<MetadataNode>> nodes;
   std::vector<std::thread> threads;
 };
 
@@ -115,13 +115,13 @@ const char* ProposeStatusName(ProposeStatus status) {
   return "Unknown";
 }
 
-bool IsLeaderNode(const std::shared_ptr<RaftNode>& node) {
+bool IsLeaderNode(const std::shared_ptr<MetadataNode>& node) {
   return node != nullptr &&
          node->Describe().find("role=Leader") != std::string::npos;
 }
 
-std::shared_ptr<RaftNode> WaitForLeader(
-    const std::vector<std::shared_ptr<RaftNode>>& nodes,
+std::shared_ptr<MetadataNode> WaitForLeader(
+    const std::vector<std::shared_ptr<MetadataNode>>& nodes,
     std::chrono::milliseconds timeout) {
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   while (std::chrono::steady_clock::now() < deadline) {
@@ -183,7 +183,7 @@ RunningCluster StartCluster(const std::vector<NodeConfig>& configs) {
   RunningCluster cluster;
   cluster.nodes.reserve(configs.size());
   for (const auto& cfg : configs) {
-    cluster.nodes.push_back(std::make_shared<RaftNode>(cfg));
+    cluster.nodes.push_back(std::make_shared<MetadataNode>(cfg));
   }
 
   cluster.threads.reserve(cluster.nodes.size());
@@ -214,7 +214,7 @@ void StopCluster(RunningCluster* cluster) {
   Log("manual-test", "cluster stopped");
 }
 
-void LogClusterSnapshot(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+void LogClusterSnapshot(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                         const std::string& title) {
   Log("manual-test", "========== ", title, " ==========");
   for (const auto& node : nodes) {
@@ -224,7 +224,7 @@ void LogClusterSnapshot(const std::vector<std::shared_ptr<RaftNode>>& nodes,
   }
 }
 
-std::string BuildMetadataSection(const std::shared_ptr<RaftNode>& node) {
+std::string BuildMetadataSection(const std::shared_ptr<MetadataNode>& node) {
   std::ostringstream oss;
   const MetadataStateMachine* state_machine = node->GetMetadataStateMachineV2();
   if (state_machine == nullptr) {
@@ -308,7 +308,7 @@ void SaveTextFile(const std::filesystem::path& path, const std::string& content)
   out << content;
 }
 
-void SaveClusterSnapshotFiles(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+void SaveClusterSnapshotFiles(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                               const std::filesystem::path& data_root,
                               const std::string& phase_name) {
   const auto snapshot_dir = data_root / "snapshots" / phase_name;
@@ -349,7 +349,7 @@ void SaveClusterSnapshotFiles(const std::vector<std::shared_ptr<RaftNode>>& node
   Log("manual-test", "saved manual snapshot files to: ", snapshot_dir.string());
 }
 
-bool ProposeCreateBucket(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+bool ProposeCreateBucket(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                          const std::string& request_id) {
   ProposeResult result;
   const bool ok = test::ProposeCreateBucketWithRetry(
@@ -361,7 +361,7 @@ bool ProposeCreateBucket(const std::vector<std::shared_ptr<RaftNode>>& nodes,
   return ok;
 }
 
-bool ProposeCommittedObject(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+bool ProposeCommittedObject(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                             const std::string& key,
                             const std::string& request_prefix) {
   ProposeResult result;
@@ -381,7 +381,7 @@ bool ProposeCommittedObject(const std::vector<std::shared_ptr<RaftNode>>& nodes,
   return ok;
 }
 
-bool ProposeDeletedObject(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+bool ProposeDeletedObject(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                           const std::string& key,
                           const std::string& request_prefix) {
   if (!ProposeCommittedObject(nodes, key, request_prefix)) {
@@ -405,7 +405,7 @@ bool ProposeDeletedObject(const std::vector<std::shared_ptr<RaftNode>>& nodes,
   return ok;
 }
 
-bool WaitUntilMetadataMatches(const std::vector<std::shared_ptr<RaftNode>>& nodes,
+bool WaitUntilMetadataMatches(const std::vector<std::shared_ptr<MetadataNode>>& nodes,
                               const MetadataRecoveryExpectation& expectation,
                               std::chrono::milliseconds timeout) {
   return test::WaitUntilAllMetadataRecoveryMatches(nodes, expectation, timeout);

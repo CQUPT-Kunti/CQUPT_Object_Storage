@@ -12,10 +12,10 @@
 #include <vector>
 
 #include "raft/common/config.h"
-#include "raft/common/metadata_command.h"
+#include "raft/metadata_app/metadata_command.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_node.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "metadata_raft_test_utils.h"
 
 namespace raftdemo
@@ -86,7 +86,7 @@ namespace raftdemo
       }
     }
 
-    bool IsLeaderNode(const std::shared_ptr<RaftNode> &node)
+    bool IsLeaderNode(const std::shared_ptr<MetadataNode> &node)
     {
       return node && Contains(node->Describe(), "role=Leader");
     }
@@ -237,7 +237,7 @@ namespace raftdemo
 
         for (std::size_t i = 0; i < configs_.size(); ++i)
         {
-          nodes_.push_back(std::make_shared<RaftNode>(configs_[i], snapshot_configs_[i]));
+          nodes_.push_back(std::make_shared<MetadataNode>(configs_[i], snapshot_configs_[i]));
         }
         for (const auto &node : nodes_)
         {
@@ -296,19 +296,19 @@ namespace raftdemo
           wait_threads_.resize(configs_.size());
         }
 
-        nodes_[index] = std::make_shared<RaftNode>(configs_[index], snapshot_configs_[index]);
+        nodes_[index] = std::make_shared<MetadataNode>(configs_[index], snapshot_configs_[index]);
         nodes_[index]->Start();
         const auto node = nodes_[index];
         wait_threads_[index] = std::thread([node]()
                                            { node->Wait(); });
       }
 
-      const std::vector<std::shared_ptr<RaftNode>> &Nodes() const { return nodes_; }
+      const std::vector<std::shared_ptr<MetadataNode>> &Nodes() const { return nodes_; }
 
     private:
       std::vector<NodeConfig> configs_;
       std::vector<snapshotConfig> snapshot_configs_;
-      std::vector<std::shared_ptr<RaftNode>> nodes_;
+      std::vector<std::shared_ptr<MetadataNode>> nodes_;
       std::vector<std::thread> wait_threads_;
     };
 
@@ -324,15 +324,15 @@ namespace raftdemo
       return false;
     }
 
-    std::shared_ptr<RaftNode> WaitForSingleLeader(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    std::shared_ptr<MetadataNode> WaitForSingleLeader(
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         std::chrono::milliseconds timeout,
         const std::vector<std::size_t> &excluded = {})
     {
       const auto deadline = Clock::now() + timeout;
       while (Clock::now() < deadline)
       {
-        std::shared_ptr<RaftNode> leader;
+        std::shared_ptr<MetadataNode> leader;
         int leader_count = 0;
 
         for (std::size_t i = 0; i < nodes.size(); ++i)
@@ -358,7 +358,7 @@ namespace raftdemo
       return nullptr;
     }
 
-    bool WaitForNodeFieldAtLeast(const std::shared_ptr<RaftNode> &node,
+    bool WaitForNodeFieldAtLeast(const std::shared_ptr<MetadataNode> &node,
                                  const std::string &field_name,
                                  std::uint64_t minimum,
                                  std::chrono::milliseconds timeout)

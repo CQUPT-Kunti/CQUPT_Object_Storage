@@ -10,9 +10,10 @@
 #include <unordered_map>
 #include <vector>
 
-#include "raft/common/metadata_command.h"
-#include "raft/common/metadata_result.h"
+#include "raft/metadata_app/metadata_command.h"
+#include "raft/metadata_app/metadata_result.h"
 #include "raft/state_machine/state_machine_interface.h"
+#include "raft/snapshot/snapshot_storage.h"
 
 namespace raftdemo
 {
@@ -29,6 +30,9 @@ namespace raftdemo
         std::string next_page_token;
     };
 
+    // Metadata 快照数据格式（MDS2）校验器；由应用装配层注册到快照存储。
+    SnapshotFormatValidator MakeMetadataSnapshotFormatValidator();
+
     class MetadataStateMachine final : public IStateMachine
     {
     public:
@@ -40,6 +44,7 @@ namespace raftdemo
 
         SnapshotResult SaveSnapshot(const std::string &file_path) const override;
         SnapshotResult LoadSnapshot(const std::string &file_path) override;
+        std::optional<AppliedBoundary> GetAppliedBoundary() const override;
 
         MetadataHeadObjectResponse HeadObject(const HeadObjectQuery &query) const;
         MetadataListObjectsResponse ListObjects(const ListObjectsQuery &query) const;

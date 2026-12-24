@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -13,7 +14,7 @@ struct SnapshotMeta {
   // this points to snapshot_<index>/data.bin.
   std::string snapshot_path;
 
-  // Path of the snapshot metadata file. In the new directory layout this points
+  // Path of the snapshot meta file. In the new directory layout this points
   // to snapshot_<index>/__raft_snapshot_meta.
   std::string meta_path;
 
@@ -39,6 +40,13 @@ struct SnapshotListResult {
   std::vector<SnapshotMeta> snapshots;
   std::vector<SnapshotValidationIssue> validation_issues;
 };
+
+// 可选格式校验器：由业务侧注册，参数为（数据文件路径、元数据声明的 index/term、错误输出）。
+using SnapshotFormatValidator =
+    std::function<bool(const std::string& data_path,
+                       std::uint64_t last_included_index,
+                       std::uint64_t last_included_term,
+                       std::string* error)>;
 
 class ISnapshotStorage {
  public:
@@ -69,6 +77,9 @@ class ISnapshotStorage {
                               std::string* error) = 0;
 
   virtual const std::string& SnapshotDir() const = 0;
+
+  // 注册业务快照格式校验器；Core 本身不识别任何具体业务格式。
+  virtual void SetFormatValidator(SnapshotFormatValidator validator) = 0;
 };
 
 class FileSnapshotStorage final : public ISnapshotStorage {
@@ -96,6 +107,8 @@ class FileSnapshotStorage final : public ISnapshotStorage {
 
   const std::string& SnapshotDir() const override;
 
+  void SetFormatValidator(SnapshotFormatValidator validator) override;
+
  private:
   bool WriteMeta(const std::filesystem::path& meta_path,
                  std::uint64_t last_included_index,
@@ -113,8 +126,14 @@ class FileSnapshotStorage final : public ISnapshotStorage {
                               SnapshotMeta* out_meta,
                               std::string* error);
 
+  bool ValidateFormatIfConfigured(const std::filesystem::path& data_path,
+                                  std::uint64_t expected_index,
+                                  std::uint64_t expected_term,
+                                  std::string* error) const;
+
   std::string snapshot_dir_;
   std::string file_prefix_;
+  SnapshotFormatValidator format_validator_;
 };
 
 std::unique_ptr<ISnapshotStorage> CreateFileSnapshotStorage(std::string snapshot_dir,

@@ -1,4 +1,4 @@
-#include "raft/common/metadata_command.h"
+#include "raft/metadata_app/metadata_command.h"
 
 #include <cctype>
 #include <cstdint>

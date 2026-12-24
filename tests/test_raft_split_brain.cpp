@@ -17,7 +17,7 @@
 #include "metadata_raft_test_utils.h"
 #include "raft/common/config.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
+#include "raft/metadata_app/metadata_node.h"
 
 namespace raftdemo {
 namespace {
@@ -132,7 +132,7 @@ std::string SplitBrainObjectId(const std::string& object_key) {
   return "split-brain-object-" + object_key;
 }
 
-ProposeResult ProposeMetadataCommand(const std::shared_ptr<RaftNode>& node,
+ProposeResult ProposeMetadataCommand(const std::shared_ptr<MetadataNode>& node,
                                      const MetadataCommand& command) {
   return node->ProposeMetadata(SerializeMetadataCommand(command));
 }
@@ -209,7 +209,7 @@ class SplitBrainCluster {
     for (const auto& cfg : configs) {
       NodeRuntime runtime;
       runtime.node_id = cfg.node_id;
-      runtime.node = std::make_shared<RaftNode>(cfg, snapshot_config_);
+      runtime.node = std::make_shared<MetadataNode>(cfg, snapshot_config_);
       nodes_.push_back(std::move(runtime));
     }
   }
@@ -412,7 +412,7 @@ class SplitBrainCluster {
     return false;
   }
 
-  std::shared_ptr<RaftNode> Node(std::size_t index) const {
+  std::shared_ptr<MetadataNode> Node(std::size_t index) const {
     return nodes_.at(index).node;
   }
 
@@ -437,7 +437,7 @@ class SplitBrainCluster {
  private:
   struct NodeRuntime {
     int node_id{0};
-    std::shared_ptr<RaftNode> node;
+    std::shared_ptr<MetadataNode> node;
     std::thread thread;
     bool running{false};
   };
@@ -860,7 +860,7 @@ TEST(RaftSplitBrainTest, StaleAppendEntriesIsRejectedAfterNodeObservesHigherTerm
   fs::remove_all(root, ec);
   fs::create_directories(root, ec);
 
-  RaftNode node(BuildSingleNodeConfig(root), DisabledSnapshotConfig(root));
+  MetadataNode node(BuildSingleNodeConfig(root), DisabledSnapshotConfig(root));
 
   raft::VoteRequest higher_term_vote;
   higher_term_vote.set_term(5);
@@ -893,7 +893,7 @@ TEST(RaftSplitBrainTest, SameTermSecondCandidateVoteIsRejected) {
   fs::remove_all(root, ec);
   fs::create_directories(root, ec);
 
-  RaftNode node(BuildSingleNodeConfig(root), DisabledSnapshotConfig(root));
+  MetadataNode node(BuildSingleNodeConfig(root), DisabledSnapshotConfig(root));
 
   raft::VoteRequest first;
   first.set_term(7);
@@ -978,7 +978,7 @@ TEST(RaftSplitBrainTest, AppendEntriesRejectionIncludesFastBacktrackHint) {
   fs::remove_all(root, ec);
   fs::create_directories(root, ec);
 
-  RaftNode node(BuildSingleNodeConfig(root), DisabledSnapshotConfig(root));
+  MetadataNode node(BuildSingleNodeConfig(root), DisabledSnapshotConfig(root));
 
   raft::AppendEntriesRequest append;
   append.set_term(2);
@@ -1044,7 +1044,7 @@ TEST(RaftSplitBrainTest, InstallSnapshotDiscardsSuffixWhenBoundaryTermDiffers) {
   snapshot_config.snapshot_dir = (root / "raft_snapshots").string();
   snapshot_config.load_on_startup = true;
 
-  RaftNode node(BuildSingleNodeConfig(root), snapshot_config);
+  MetadataNode node(BuildSingleNodeConfig(root), snapshot_config);
 
   raft::AppendEntriesRequest append;
   append.set_term(2);

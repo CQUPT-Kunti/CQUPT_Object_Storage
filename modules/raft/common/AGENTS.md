@@ -1,26 +1,20 @@
 # Scope
 
-负责共享配置、提案结果和命令编解码，以及 metadata 过渡期入口头文件。
+负责共享配置、提案结果和通用命令封装（不透明 payload）。
 本模块遵守根 AGENTS.md 的 C++ 头文件 / 源文件规则：`.h` 表达接口和契约，`.cpp` 承担具体实现。
 
 ## Files
 
 - `command.h`
 - `command.cpp`
-- `metadata_command.h`
-- `metadata_command.cpp`
-- `metadata_result.h`
 - `config.h`
 - `propose.h`
 
 ## Responsibilities
 
 - 定义 `Command`
-- 定义 metadata command serialization / validation 的共享入口
-- 在过渡期通过 `metadata_command.h` 聚合 `raft/metadata` 中的 metadata records / command payload / query model
 - 定义 `NodeConfig`、`snapshotConfig`
 - 定义 `ProposeResult`
-- 保持 `SET|key|value`、`DEL|key|` 命令格式
 
 ## Out of Scope
 
@@ -30,7 +24,6 @@
 ## Dependencies
 
 - 允许依赖：标准库
-- 允许依赖：`raft/metadata`
 - 不应该依赖：`raft/node`、`raft/service`、`raft/storage`
 
 ## Change Rules
@@ -42,8 +35,6 @@
 ## Relevant Tests
 
 - `tests/test_command.cpp`
-- `tests/metadata_command_test.cpp`
-- `tests/metadata_manifest_test.cpp`
 - `tests/metadata_records_test.cpp`
 - `tests/metadata_command_types_test.cpp`
 - 大多数 Raft 集成测试会间接使用这里的定义

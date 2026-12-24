@@ -20,11 +20,8 @@
 
 #include "raft/core/raft_node_internal.h"
 #include "raft/runtime/logging.h"
-#include "raft/common/metadata_command.h"
-#include "raft/service/metadata_service_impl.h"
 #include "raft/service/raft_service_impl.h"
 #include "raft/replication/replicator.h"
-#include "raft/state_machine/metadata_state_machine.h"
 #include "raft/snapshot/snapshot_storage.h"
 
 namespace raftdemo
@@ -45,31 +42,25 @@ namespace raftdemo
         const std::uint64_t expected_term,
         std::string *reason)
     {
-      if (const auto *metadata_state_machine =
-              dynamic_cast<const MetadataStateMachine *>(&state_machine);
-          metadata_state_machine != nullptr)
+      const std::optional<AppliedBoundary> boundary = state_machine.GetAppliedBoundary();
+      if (!boundary.has_value())
       {
-        const SnapshotAppliedBoundary boundary{
-            metadata_state_machine->LastAppliedIndex(),
-            metadata_state_machine->LastAppliedTerm()};
-        if (boundary.index != expected_index || boundary.term != expected_term)
-        {
-          if (reason != nullptr)
-          {
-            std::ostringstream oss;
-            oss << "metadata snapshot boundary mismatch, expected_index="
-                << expected_index
-                << ", expected_term=" << expected_term
-                << ", restored_index=" << boundary.index
-                << ", restored_term=" << boundary.term;
-            *reason = oss.str();
-          }
-          return std::nullopt;
-        }
-        return boundary;
+        return SnapshotAppliedBoundary{expected_index, expected_term};
       }
-
-      return SnapshotAppliedBoundary{expected_index, expected_term};
+      if (boundary->index != expected_index || boundary->term != expected_term)
+      {
+        if (reason != nullptr)
+        {
+          std::ostringstream oss;
+          oss << "snapshot boundary mismatch, expected_index=" << expected_index
+              << ", expected_term=" << expected_term
+              << ", restored_index=" << boundary->index
+              << ", restored_term=" << boundary->term;
+          *reason = oss.str();
+        }
+        return std::nullopt;
+      }
+      return SnapshotAppliedBoundary{boundary->index, boundary->term};
     }
   } // namespace
 
@@ -467,6 +458,11 @@ namespace raftdemo
   {
     if (!snapshot_storage_ || !snapshot_config_.enabled || !snapshot_config_.load_on_startup)
     {
+      return true;
+    }
+    if (state_machine_ == nullptr)
+    {
+      // 未装配状态机时没有可恢复的内存状态，跳过快照加载；写入会由提案入口明确拒绝。
       return true;
     }
 

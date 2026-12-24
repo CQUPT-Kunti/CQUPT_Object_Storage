@@ -1,6 +1,6 @@
 #pragma once
 
-#include "raft/metadata/metadata_records.h"
+#include "raft/metadata_app/metadata_records.h"
 #include "store/transfer/object_transfer.h"
 
 #include <chrono>

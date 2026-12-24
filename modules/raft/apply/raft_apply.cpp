@@ -20,11 +20,8 @@
 
 #include "raft/core/raft_node_internal.h"
 #include "raft/runtime/logging.h"
-#include "raft/common/metadata_command.h"
-#include "raft/service/metadata_service_impl.h"
 #include "raft/service/raft_service_impl.h"
 #include "raft/replication/replicator.h"
-#include "raft/state_machine/metadata_state_machine.h"
 #include "raft/snapshot/snapshot_storage.h"
 
 namespace raftdemo

@@ -13,10 +13,10 @@
 #include <vector>
 
 #include "raft/common/config.h"
-#include "raft/common/metadata_command.h"
+#include "raft/metadata_app/metadata_command.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_node.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "metadata_raft_test_utils.h"
 
 namespace raftdemo
@@ -178,7 +178,7 @@ namespace raftdemo
       return request;
     }
 
-    void ExpectCommittedVoterSummary(const RaftNode &node,
+    void ExpectCommittedVoterSummary(const MetadataNode &node,
                                      const std::vector<int> &expected_voters,
                                      const std::size_t expected_quorum)
     {
@@ -243,7 +243,7 @@ namespace raftdemo
       ASSERT_TRUE(static_cast<bool>(out));
     }
 
-    bool WaitForLearnerProgress(const std::shared_ptr<RaftNode> &leader,
+    bool WaitForLearnerProgress(const std::shared_ptr<MetadataNode> &leader,
                                 const int learner_raft_id,
                                 const std::uint64_t minimum_match_index,
                                 const std::chrono::milliseconds timeout,
@@ -303,7 +303,7 @@ namespace raftdemo
         nodes_.reserve(configs.size());
         for (const auto &cfg : configs)
         {
-          nodes_.push_back(std::make_shared<RaftNode>(cfg, snapshot_config_));
+          nodes_.push_back(std::make_shared<MetadataNode>(cfg, snapshot_config_));
         }
       }
 
@@ -340,7 +340,7 @@ namespace raftdemo
         threads_.clear();
       }
 
-      std::shared_ptr<RaftNode> WaitForLeader(std::chrono::milliseconds timeout) const
+      std::shared_ptr<MetadataNode> WaitForLeader(std::chrono::milliseconds timeout) const
       {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         while (std::chrono::steady_clock::now() < deadline)
@@ -381,7 +381,7 @@ namespace raftdemo
         return false;
       }
 
-      const std::vector<std::shared_ptr<RaftNode>> &Nodes() const
+      const std::vector<std::shared_ptr<MetadataNode>> &Nodes() const
       {
         return nodes_;
       }
@@ -389,14 +389,14 @@ namespace raftdemo
     private:
       fs::path root_;
       snapshotConfig snapshot_config_;
-      std::vector<std::shared_ptr<RaftNode>> nodes_;
+      std::vector<std::shared_ptr<MetadataNode>> nodes_;
       std::vector<std::thread> threads_;
     };
 
     class StandaloneNodeRunner
     {
     public:
-      explicit StandaloneNodeRunner(std::shared_ptr<RaftNode> node)
+      explicit StandaloneNodeRunner(std::shared_ptr<MetadataNode> node)
           : node_(std::move(node))
       {
       }
@@ -430,13 +430,13 @@ namespace raftdemo
         }
       }
 
-      const std::shared_ptr<RaftNode> &Node() const
+      const std::shared_ptr<MetadataNode> &Node() const
       {
         return node_;
       }
 
     private:
-      std::shared_ptr<RaftNode> node_;
+      std::shared_ptr<MetadataNode> node_;
       std::thread thread_;
     };
 
@@ -600,7 +600,7 @@ namespace raftdemo
       learner_snapshot_config.snapshot_dir =
           (learner_root / "raft_snapshots").string();
       auto learner =
-          std::make_shared<RaftNode>(BuildDetachedLearnerLikeConfig(base_port,
+          std::make_shared<MetadataNode>(BuildDetachedLearnerLikeConfig(base_port,
                                                                     learner_root),
                                      learner_snapshot_config);
 
@@ -768,7 +768,7 @@ namespace raftdemo
           (learner_root / "raft_snapshots").string();
 
       StandaloneNodeRunner learner_runner(
-          std::make_shared<RaftNode>(learner_config, learner_snapshot_config));
+          std::make_shared<MetadataNode>(learner_config, learner_snapshot_config));
       learner_runner.Start();
 
       const auto add_learner_result = leader->ProposeAddLearner(

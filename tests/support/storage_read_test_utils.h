@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "store/node/storage_node_client.h"
 #include "store/placement/replica_policy.h"
 #include "support/storage_upload_test_utils.h"

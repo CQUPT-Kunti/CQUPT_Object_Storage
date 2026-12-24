@@ -1,6 +1,6 @@
 #include "metadata_raft_test_utils.h"
 #include "support/raft_snapshot_restart_test_utils.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 
 #include <gtest/gtest.h>
 
@@ -314,7 +314,7 @@ TEST_F(RaftSnapshotRecoveryTest, StandaloneRestartFallsBackToOlderTrustedSnapsho
   auto configs = BuildThreeNodeConfigs(data_root_ / case_name, base_port_);
   auto snapshot_configs =
       BuildThreeSnapshotConfigs(snapshot_root_ / case_name, true, kSnapshotThreshold);
-  auto restarted = std::make_shared<RaftNode>(configs[leader_index], snapshot_configs[leader_index]);
+  auto restarted = std::make_shared<MetadataNode>(configs[leader_index], snapshot_configs[leader_index]);
 
   std::string restore_diagnostics;
   ASSERT_TRUE(WaitForSyntheticObjectOnNode(restarted,
@@ -423,7 +423,7 @@ TEST_F(RaftSnapshotRecoveryTest, RestartAfterSnapshotPublishFailureNeedsExactFai
   auto configs = BuildThreeNodeConfigs(data_root_ / case_name, base_port_);
   auto snapshot_configs =
       BuildThreeSnapshotConfigs(snapshot_root_ / case_name, true, kSnapshotThreshold);
-  auto restarted = std::make_shared<RaftNode>(configs[leader_index], snapshot_configs[leader_index]);
+  auto restarted = std::make_shared<MetadataNode>(configs[leader_index], snapshot_configs[leader_index]);
 
   std::string restore_diagnostics;
   ASSERT_TRUE(WaitForSyntheticObjectOnNode(restarted,
@@ -513,7 +513,7 @@ TEST_F(RaftSnapshotRecoveryTest,
   auto configs = BuildThreeNodeConfigs(data_root_ / case_name, base_port_);
   auto snapshot_configs =
       BuildThreeSnapshotConfigs(snapshot_root_ / case_name, true, kSnapshotThreshold);
-  auto restarted = std::make_shared<RaftNode>(configs[leader_index], snapshot_configs[leader_index]);
+  auto restarted = std::make_shared<MetadataNode>(configs[leader_index], snapshot_configs[leader_index]);
 
   std::string restore_diagnostics;
   ASSERT_TRUE(WaitForSyntheticObjectOnNode(restarted,

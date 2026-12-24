@@ -19,7 +19,7 @@
 #include "metadata.grpc.pb.h"
 #include "metadata_raft_test_utils.h"
 #include "raft/common/config.h"
-#include "raft/core/raft_node.h"
+#include "raft/metadata_app/metadata_node.h"
 
 namespace raftdemo
 {
@@ -267,7 +267,7 @@ namespace raftdemo
       }
     }
 
-    void ExpectCommittedThreeVoterBoundary(const std::shared_ptr<RaftNode> &node,
+    void ExpectCommittedThreeVoterBoundary(const std::shared_ptr<MetadataNode> &node,
                                            const std::string &context)
     {
       ASSERT_NE(node, nullptr);
@@ -372,7 +372,7 @@ namespace raftdemo
 
         for (const auto &config : configs_)
         {
-          nodes_.push_back(std::make_shared<RaftNode>(config));
+          nodes_.push_back(std::make_shared<MetadataNode>(config));
         }
         for (const auto &node : nodes_)
         {
@@ -425,7 +425,7 @@ namespace raftdemo
         }
 
         StopNode(index);
-        nodes_[index] = std::make_shared<RaftNode>(configs_[index]);
+        nodes_[index] = std::make_shared<MetadataNode>(configs_[index]);
         nodes_[index]->Start();
         if (index >= wait_threads_.size())
         {
@@ -435,7 +435,7 @@ namespace raftdemo
                                            { node->Wait(); });
       }
 
-      const std::vector<std::shared_ptr<RaftNode>> &Nodes() const
+      const std::vector<std::shared_ptr<MetadataNode>> &Nodes() const
       {
         return nodes_;
       }
@@ -447,14 +447,14 @@ namespace raftdemo
 
     private:
       std::vector<NodeConfig> configs_;
-      std::vector<std::shared_ptr<RaftNode>> nodes_;
+      std::vector<std::shared_ptr<MetadataNode>> nodes_;
       std::vector<std::thread> wait_threads_;
     };
 
     class StandaloneNodeRunner
     {
     public:
-      explicit StandaloneNodeRunner(std::shared_ptr<RaftNode> node)
+      explicit StandaloneNodeRunner(std::shared_ptr<MetadataNode> node)
           : node_(std::move(node))
       {
       }
@@ -489,13 +489,13 @@ namespace raftdemo
         }
       }
 
-      const std::shared_ptr<RaftNode> &Node() const
+      const std::shared_ptr<MetadataNode> &Node() const
       {
         return node_;
       }
 
     private:
-      std::shared_ptr<RaftNode> node_;
+      std::shared_ptr<MetadataNode> node_;
       std::thread thread_;
     };
 
@@ -512,15 +512,15 @@ namespace raftdemo
       return false;
     }
 
-    std::shared_ptr<RaftNode> WaitForSingleLeader(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    std::shared_ptr<MetadataNode> WaitForSingleLeader(
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const std::chrono::milliseconds timeout,
         const std::vector<std::size_t> &excluded = {})
     {
       const auto deadline = Clock::now() + timeout;
       while (Clock::now() < deadline)
       {
-        std::shared_ptr<RaftNode> leader;
+        std::shared_ptr<MetadataNode> leader;
         int leader_count = 0;
 
         for (std::size_t i = 0; i < nodes.size(); ++i)
@@ -546,7 +546,7 @@ namespace raftdemo
       return nullptr;
     }
 
-    bool WaitForLearnerReplicationProgress(const std::shared_ptr<RaftNode> &leader,
+    bool WaitForLearnerReplicationProgress(const std::shared_ptr<MetadataNode> &leader,
                                            const int learner_raft_id,
                                            const std::uint64_t minimum_match_index,
                                            const std::chrono::milliseconds timeout,
@@ -593,8 +593,8 @@ namespace raftdemo
       return false;
     }
 
-    std::size_t FindNodeIndex(const std::vector<std::shared_ptr<RaftNode>> &nodes,
-                              const std::shared_ptr<RaftNode> &target)
+    std::size_t FindNodeIndex(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
+                              const std::shared_ptr<MetadataNode> &target)
     {
       for (std::size_t i = 0; i < nodes.size(); ++i)
       {
@@ -606,7 +606,7 @@ namespace raftdemo
       return nodes.size();
     }
 
-    std::string DescribeCluster(const std::vector<std::shared_ptr<RaftNode>> &nodes)
+    std::string DescribeCluster(const std::vector<std::shared_ptr<MetadataNode>> &nodes)
     {
       std::string description;
       for (std::size_t i = 0; i < nodes.size(); ++i)
@@ -689,7 +689,7 @@ namespace raftdemo
 
     template <typename Request, typename Response, typename Invoke>
     Response InvokeWriteViaCurrentLeader(
-        const std::vector<std::shared_ptr<RaftNode>> &nodes,
+        const std::vector<std::shared_ptr<MetadataNode>> &nodes,
         const std::vector<NodeConfig> &configs,
         const Request &request,
         const std::chrono::milliseconds timeout,
@@ -729,7 +729,7 @@ namespace raftdemo
       return response;
     }
 
-    raft::HeadObjectResponse HeadViaLeader(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    raft::HeadObjectResponse HeadViaLeader(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                            const std::vector<NodeConfig> &configs,
                                            const std::vector<std::size_t> &excluded,
                                            const std::string &bucket,
@@ -770,7 +770,7 @@ namespace raftdemo
       return response;
     }
 
-    raft::ListObjectsResponse ListViaLeader(const std::vector<std::shared_ptr<RaftNode>> &nodes,
+    raft::ListObjectsResponse ListViaLeader(const std::vector<std::shared_ptr<MetadataNode>> &nodes,
                                             const std::vector<NodeConfig> &configs,
                                             const std::vector<std::size_t> &excluded,
                                             const std::string &bucket,
@@ -1732,9 +1732,9 @@ namespace raftdemo
       WriteStructuredLearnerIdentity(second_learner_config);
 
       StandaloneNodeRunner first_learner_runner(
-          std::make_shared<RaftNode>(first_learner_config));
+          std::make_shared<MetadataNode>(first_learner_config));
       StandaloneNodeRunner second_learner_runner(
-          std::make_shared<RaftNode>(second_learner_config));
+          std::make_shared<MetadataNode>(second_learner_config));
 
       std::vector<std::string> observed_diagnostics;
       leader = WaitForSingleLeader(cluster.Nodes(), 8s);

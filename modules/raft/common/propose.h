@@ -16,7 +16,7 @@ namespace raftdemo
         kCommitFailed = 5,
         kApplyFailed = 6, // 状态机执行失败
         kTimeout = 7,
-        kOverloaded = 8 // metadata proposal admission/backpressure 主动拒绝
+        kOverloaded = 8 // 提案准入/背压主动拒绝
 
     };
 

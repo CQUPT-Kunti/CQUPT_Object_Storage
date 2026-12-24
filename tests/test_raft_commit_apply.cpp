@@ -11,9 +11,9 @@
 #include <vector>
 
 #include "raft/common/config.h"
-#include "raft/common/metadata_command.h"
+#include "raft/metadata_app/metadata_command.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
+#include "raft/metadata_app/metadata_node.h"
 #include "metadata_raft_test_utils.h"
 
 namespace raftdemo
@@ -156,7 +156,7 @@ namespace raftdemo
         nodes_.reserve(configs.size());
         for (const auto &cfg : configs)
         {
-          nodes_.push_back(std::make_shared<RaftNode>(cfg, snapshot_config_));
+          nodes_.push_back(std::make_shared<MetadataNode>(cfg, snapshot_config_));
         }
       }
 
@@ -193,7 +193,7 @@ namespace raftdemo
         threads_.clear();
       }
 
-      std::shared_ptr<RaftNode> WaitForLeader(std::chrono::milliseconds timeout) const
+      std::shared_ptr<MetadataNode> WaitForLeader(std::chrono::milliseconds timeout) const
       {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         while (std::chrono::steady_clock::now() < deadline)
@@ -234,7 +234,7 @@ namespace raftdemo
         return false;
       }
 
-      const std::vector<std::shared_ptr<RaftNode>> &Nodes() const
+      const std::vector<std::shared_ptr<MetadataNode>> &Nodes() const
       {
         return nodes_;
       }
@@ -242,7 +242,7 @@ namespace raftdemo
     private:
       fs::path root_;
       snapshotConfig snapshot_config_;
-      std::vector<std::shared_ptr<RaftNode>> nodes_;
+      std::vector<std::shared_ptr<MetadataNode>> nodes_;
       std::vector<std::thread> threads_;
     };
 

@@ -15,10 +15,10 @@
 #include <vector>
 
 #include "raft/common/config.h"
-#include "raft/common/metadata_command.h"
+#include "raft/metadata_app/metadata_command.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_node.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "raft/snapshot/snapshot_storage.h"
 #include "metadata_raft_test_utils.h"
 #include "support/raft_snapshot_restart_test_utils.h"
@@ -54,7 +54,7 @@ bool Contains(const std::string& text, const std::string& needle) {
   return text.find(needle) != std::string::npos;
 }
 
-bool IsLeaderNode(const std::shared_ptr<RaftNode>& node) {
+bool IsLeaderNode(const std::shared_ptr<MetadataNode>& node) {
   return node && Contains(node->Describe(), "role=Leader");
 }
 
@@ -284,7 +284,7 @@ std::string DescribeLearnerEntry(const RuntimeMembershipEntry& entry) {
          ", observed_last_log_index=" + std::to_string(entry.observed_last_log_index);
 }
 
-bool WaitForLearnerSnapshotProgress(const std::shared_ptr<RaftNode>& leader,
+bool WaitForLearnerSnapshotProgress(const std::shared_ptr<MetadataNode>& leader,
                                     int learner_raft_id,
                                     std::uint64_t minimum_snapshot_index,
                                     std::chrono::milliseconds timeout,
@@ -360,7 +360,7 @@ class TestCluster {
     wait_threads_.clear();
 
     for (std::size_t i = 0; i < configs_.size(); ++i) {
-      nodes_.push_back(std::make_shared<RaftNode>(configs_[i], snapshot_configs_[i]));
+      nodes_.push_back(std::make_shared<MetadataNode>(configs_[i], snapshot_configs_[i]));
     }
     wait_threads_.resize(nodes_.size());
 
@@ -408,24 +408,24 @@ class TestCluster {
       wait_threads_.resize(configs_.size());
     }
 
-    nodes_[index] = std::make_shared<RaftNode>(configs_[index], snapshot_configs_[index]);
+    nodes_[index] = std::make_shared<MetadataNode>(configs_[index], snapshot_configs_[index]);
     nodes_[index]->Start();
     const auto node = nodes_[index];
     wait_threads_[index] = std::thread([node]() { node->Wait(); });
   }
 
-  const std::vector<std::shared_ptr<RaftNode>>& Nodes() const { return nodes_; }
+  const std::vector<std::shared_ptr<MetadataNode>>& Nodes() const { return nodes_; }
 
  private:
   std::vector<NodeConfig> configs_;
   std::vector<snapshotConfig> snapshot_configs_;
-  std::vector<std::shared_ptr<RaftNode>> nodes_;
+  std::vector<std::shared_ptr<MetadataNode>> nodes_;
   std::vector<std::thread> wait_threads_;
 };
 
 class StandaloneNodeRunner {
  public:
-  explicit StandaloneNodeRunner(std::shared_ptr<RaftNode> node) : node_(std::move(node)) {}
+  explicit StandaloneNodeRunner(std::shared_ptr<MetadataNode> node) : node_(std::move(node)) {}
   ~StandaloneNodeRunner() { Stop(); }
 
   void Start() {
@@ -443,10 +443,10 @@ class StandaloneNodeRunner {
     }
   }
 
-  const std::shared_ptr<RaftNode>& Node() const { return node_; }
+  const std::shared_ptr<MetadataNode>& Node() const { return node_; }
 
  private:
-  std::shared_ptr<RaftNode> node_;
+  std::shared_ptr<MetadataNode> node_;
   std::thread wait_thread_;
 };
 
@@ -702,7 +702,7 @@ TEST_F(RaftSnapshotCatchupTest,
   ASSERT_FALSE(snapshot_data.empty())
       << "leader snapshot payload is empty: " << snapshot_meta.snapshot_path;
 
-  auto learner_like = std::make_shared<RaftNode>(
+  auto learner_like = std::make_shared<MetadataNode>(
       BuildLearnerLikeConfig(data_root_ / case_name, base_port_),
       BuildLearnerLikeSnapshotConfig(snapshot_root_ / case_name));
 
@@ -802,7 +802,7 @@ TEST_F(RaftSnapshotCatchupTest,
   corrupted_snapshot.resize(std::min<std::size_t>(corrupted_snapshot.size(), 32U));
   corrupted_snapshot.append("corrupted-trailer");
 
-  auto learner_like = std::make_shared<RaftNode>(
+  auto learner_like = std::make_shared<MetadataNode>(
       BuildLearnerLikeConfig(data_root_ / case_name, base_port_ + 200),
       BuildLearnerLikeSnapshotConfig(snapshot_root_ / case_name));
 
@@ -892,7 +892,7 @@ TEST_F(RaftSnapshotCatchupTest,
   WriteLearnerIdentity(learner_config);
   snapshotConfig learner_snapshot_config =
       BuildLearnerLikeSnapshotConfig(snapshot_root_ / case_name);
-  auto learner = std::make_shared<RaftNode>(learner_config, learner_snapshot_config);
+  auto learner = std::make_shared<MetadataNode>(learner_config, learner_snapshot_config);
   StandaloneNodeRunner learner_runner(learner);
   learner_runner.Start();
 

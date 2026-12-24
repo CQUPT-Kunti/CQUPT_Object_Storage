@@ -13,10 +13,10 @@
 #include <vector>
 
 #include "raft/common/config.h"
-#include "raft/common/metadata_command.h"
+#include "raft/metadata_app/metadata_command.h"
 #include "raft/common/propose.h"
-#include "raft/core/raft_node.h"
-#include "raft/state_machine/metadata_state_machine.h"
+#include "raft/metadata_app/metadata_node.h"
+#include "raft/metadata_app/metadata_state_machine.h"
 #include "metadata_raft_test_utils.h"
 
 namespace raftdemo
@@ -200,7 +200,7 @@ namespace raftdemo
 
         for (const auto &cfg : configs_)
         {
-          nodes_.push_back(std::make_shared<RaftNode>(cfg, snapshot_config_));
+          nodes_.push_back(std::make_shared<MetadataNode>(cfg, snapshot_config_));
         }
 
         for (const auto &node : nodes_)
@@ -247,7 +247,7 @@ namespace raftdemo
       {
         ASSERT_LT(index, configs_.size());
         StopNode(index);
-        nodes_[index] = std::make_shared<RaftNode>(configs_[index], snapshot_config_);
+        nodes_[index] = std::make_shared<MetadataNode>(configs_[index], snapshot_config_);
         nodes_[index]->Start();
         if (index >= threads_.size())
         {
@@ -257,7 +257,7 @@ namespace raftdemo
                                       { node->Wait(); });
       }
 
-      std::shared_ptr<RaftNode> WaitForLeader(std::chrono::milliseconds timeout) const
+      std::shared_ptr<MetadataNode> WaitForLeader(std::chrono::milliseconds timeout) const
       {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         while (std::chrono::steady_clock::now() < deadline)
@@ -274,7 +274,7 @@ namespace raftdemo
         return nullptr;
       }
 
-      std::size_t FindNodeIndex(const std::shared_ptr<RaftNode> &target) const
+      std::size_t FindNodeIndex(const std::shared_ptr<MetadataNode> &target) const
       {
         for (std::size_t i = 0; i < nodes_.size(); ++i)
         {
@@ -286,7 +286,7 @@ namespace raftdemo
         return nodes_.size();
       }
 
-      std::vector<std::size_t> FollowerIndexes(const std::shared_ptr<RaftNode> &leader) const
+      std::vector<std::size_t> FollowerIndexes(const std::shared_ptr<MetadataNode> &leader) const
       {
         std::vector<std::size_t> indexes;
         for (std::size_t i = 0; i < nodes_.size(); ++i)
@@ -299,7 +299,7 @@ namespace raftdemo
         return indexes;
       }
 
-      const std::vector<std::shared_ptr<RaftNode>> &Nodes() const
+      const std::vector<std::shared_ptr<MetadataNode>> &Nodes() const
       {
         return nodes_;
       }
@@ -308,7 +308,7 @@ namespace raftdemo
       fs::path root_;
       std::vector<NodeConfig> configs_;
       snapshotConfig snapshot_config_;
-      std::vector<std::shared_ptr<RaftNode>> nodes_;
+      std::vector<std::shared_ptr<MetadataNode>> nodes_;
       std::vector<std::thread> threads_;
     };
 
