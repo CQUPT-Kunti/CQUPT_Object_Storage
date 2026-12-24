@@ -105,7 +105,12 @@ namespace raftdemo
     }
 
     bool keep_suffix = false;
-    if (keep_suffix_when_boundary_matches)
+    if (!log_.empty() && log_.front().index > last_included_index)
+    {
+      // WAL 已被压缩为从快照边界之后开始的连续后缀：全部保留。
+      keep_suffix = true;
+    }
+    else if (keep_suffix_when_boundary_matches)
     {
       const LogEntry *boundary = LogAtIndexLocked(last_included_index);
       keep_suffix = boundary != nullptr && boundary->term == last_included_term;
@@ -178,23 +183,30 @@ namespace raftdemo
                                                  LogEntryType entry_type)
   {
     const std::uint64_t new_index = SafeAddOne(LastLogIndexLocked());
-    log_.push_back(LogEntry{
+    LogEntry new_entry{
         new_index,
         current_term_,
         entry_type,
         kLogEntryEncodingVersion,
         std::move(payload),
-    });
+    };
+    log_.push_back(new_entry);
 
     match_index_[config_.node_id] = new_index;
     next_index_[config_.node_id] = SafeAddOne(new_index);
 
     std::string persist_error;
-    if (!PersistStateLocked(&persist_error))
+    if (!PersistLogAppendLocked({new_entry}, &persist_error))
     {
       log_.pop_back();
       match_index_[config_.node_id] = LastLogIndexLocked();
       next_index_[config_.node_id] = SafeAddOne(LastLogIndexLocked());
+      // 追加可能已部分写入：清理 >= new_index 的尾部，保持 WAL 与内存日志一致。
+      std::string truncate_error;
+      if (!PersistLogTruncateLocked(new_index, &truncate_error))
+      {
+        Log(NodeTag(config_.node_id), "rollback local log WAL tail failed: ", truncate_error);
+      }
       Log(NodeTag(config_.node_id), "append local log persist failed: ", persist_error);
       return 0;
     }

@@ -125,7 +125,9 @@ namespace raftdemo
       }
     }
 
+    const std::uint64_t old_last_index = LastLogIndexLocked();
     bool log_changed = false;
+    std::optional<std::uint64_t> first_changed_index;
     std::optional<std::vector<LogEntry>> old_log;
     std::uint64_t match_index = request.prev_log_index();
 
@@ -154,6 +156,10 @@ namespace raftdemo
           {
             old_log = log_;
           }
+          if (!first_changed_index.has_value())
+          {
+            first_changed_index = req_entry.index();
+          }
           log_.resize(offset);
           log_changed = true;
         }
@@ -167,6 +173,10 @@ namespace raftdemo
       if (!old_log.has_value())
       {
         old_log = log_;
+      }
+      if (!first_changed_index.has_value())
+      {
+        first_changed_index = req_entry.index();
       }
       LogEntry appended_entry;
       appended_entry.index = req_entry.index();
@@ -183,11 +193,56 @@ namespace raftdemo
     if (log_changed)
     {
       std::string persist_error;
-      if (!PersistStateLocked(&persist_error))
+      bool persist_ok = true;
+      const std::uint64_t changed_at =
+          first_changed_index.has_value() ? *first_changed_index : 0;
+
+      if (changed_at <= old_last_index)
+      {
+        // 覆盖已有尾部：先截断 WAL >= changed_at 的帧，再追加新后缀。
+        persist_ok = PersistLogTruncateLocked(changed_at, &persist_error);
+      }
+      if (persist_ok && first_changed_index.has_value() &&
+          HasLogAtIndexLocked(changed_at))
+      {
+        const std::size_t persist_offset = LogOffsetLocked(changed_at);
+        std::vector<LogEntry> entries_to_persist(log_.begin() + persist_offset,
+                                                 log_.end());
+        persist_ok = PersistLogAppendLocked(entries_to_persist, &persist_error);
+      }
+
+      if (!persist_ok)
       {
         if (old_log.has_value())
         {
           log_ = std::move(*old_log);
+        }
+        // 尽力把 WAL 恢复到内存旧日志状态，避免内存与磁盘分叉。
+        if (first_changed_index.has_value())
+        {
+          std::string restore_error;
+          if (PersistLogTruncateLocked(*first_changed_index, &restore_error))
+          {
+            std::vector<LogEntry> restore_entries;
+            for (const auto &entry : log_)
+            {
+              if (entry.index >= *first_changed_index)
+              {
+                restore_entries.push_back(entry);
+              }
+            }
+            if (!restore_entries.empty() &&
+                !PersistLogAppendLocked(restore_entries, &restore_error))
+            {
+              Log(NodeTag(config_.node_id),
+                  "restore WAL tail after append failure failed: ", restore_error);
+            }
+          }
+          else
+          {
+            Log(NodeTag(config_.node_id),
+                "restore WAL truncate after append failure failed: ", restore_error);
+          }
         }
         Log(NodeTag(config_.node_id), "append entries persist failed: ", persist_error);
         response->set_term(current_term_);
@@ -208,7 +263,7 @@ namespace raftdemo
         const std::uint64_t old_commit_index = commit_index_;
         commit_index_ = new_commit;
         std::string persist_error;
-        if (!PersistStateLocked(&persist_error))
+        if (!PersistHardStateLocked(&persist_error))
         {
           commit_index_ = old_commit_index;
           Log(NodeTag(config_.node_id), "persist commit index after append entries failed: ", persist_error);
@@ -395,7 +450,7 @@ namespace raftdemo
       {
         commit_index_ = index;
         std::string persist_error;
-        if (!PersistStateLocked(&persist_error))
+        if (!PersistHardStateLocked(&persist_error))
         {
           Log(NodeTag(config_.node_id), "persist advanced commit index failed: ", persist_error);
         }

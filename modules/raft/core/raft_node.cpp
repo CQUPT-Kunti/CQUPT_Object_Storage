@@ -69,66 +69,62 @@ namespace raftdemo
 
     ValidateNodeIdentity();
 
-    storage_ = CreateFileRaftStorage(config_.data_dir);
+    storage_ = CreateFileRaftStorage(config_.data_dir, config_.limits.wal_segment_bytes);
     snapshot_storage_ = CreateFileSnapshotStorage(snapshot_config_.snapshot_dir,
                                                   snapshot_config_.file_prefix);
 
-    PersistentRaftState persistent_state;
-    bool has_state = false;
-    std::string error;
-    if (!storage_->Load(&persistent_state, &has_state, &error))
+    RaftHardState hard_state;
+    std::vector<LogEntry> loaded_log;
+    RaftStorageRecoveryReport recovery_report;
+    RaftStorageError storage_error;
+    if (!storage_->Load(&hard_state, &loaded_log, &recovery_report, &storage_error))
     {
       throw std::runtime_error("failed to load raft state for node " +
-                               std::to_string(config_.node_id) + ": " + error);
+                               std::to_string(config_.node_id) + ": " +
+                               FormatRaftStorageError(storage_error));
+    }
+    for (const auto &diagnostic : recovery_report.diagnostics)
+    {
+      Log(NodeTag(config_.node_id), "storage recovery: ", diagnostic);
     }
 
-    if (has_state)
+    if (recovery_report.hard_state_loaded)
     {
-      current_term_ = persistent_state.current_term;
-      voted_for_ = persistent_state.voted_for;
-      // Persisted commit/apply boundaries tell us how far the log was known to
-      // be committed before restart. The state machine itself is rebuilt from
-      // snapshot + committed log replay, so do NOT restore runtime last_applied_
-      // to persistent_state.last_applied here. If we did, startup would think
-      // those entries were already applied and would skip replay, leaving an
-      // empty state machine state after a pure-log restart.
-      commit_index_ = std::max<std::uint64_t>(persistent_state.commit_index,
-                                              persistent_state.last_applied);
+      current_term_ = hard_state.current_term;
+      voted_for_ = hard_state.voted_for;
+      // HardState 只保存 current_term / voted_for / commit_index；last_applied
+      // 不落盘，状态机由快照 + 已提交日志重放重建，避免用历史 last_applied 跳过重放。
+      commit_index_ = hard_state.commit_index;
       last_applied_ = 0;
-      log_ = std::move(persistent_state.log);
+      log_ = std::move(loaded_log);
       if (log_.empty())
       {
         log_.push_back(LogEntry{0, 0, LogEntryType::kNoOp,
-                                   kLogEntryEncodingVersion, {}});
-      }
-      else if (log_.front().index > 0 &&
-               log_.front().entry_type == LogEntryType::kSnapshotMarker)
-      {
-        last_snapshot_index_ = log_.front().index;
-        last_snapshot_term_ = log_.front().term;
+                                kLogEntryEncodingVersion, {}});
       }
 
       const std::uint64_t loaded_last_log_index = LastLogIndexLocked();
-      if (commit_index_ > loaded_last_log_index)
+      if (commit_index_ > loaded_last_log_index && loaded_last_log_index > 0)
       {
         Log(NodeTag(config_.node_id),
             "clamp persisted commit boundary during restart recovery, persisted_commit_index=",
-            commit_index_, ", persisted_last_applied=", persistent_state.last_applied,
-            ", last_log_index=", loaded_last_log_index);
+            commit_index_, ", last_log_index=", loaded_last_log_index);
         commit_index_ = loaded_last_log_index;
       }
 
-      Log(NodeTag(config_.node_id), "loaded persisted state from ", storage_->DataDir(),
+      Log(NodeTag(config_.node_id), "loaded hard state and WAL from ", storage_->DataDir(),
           ", term=", current_term_, ", voted_for=", voted_for_,
+          ", first_log_index=", FirstLogIndexLocked(),
           ", last_log_index=", LastLogIndexLocked(),
           ", commit_index=", commit_index_,
-          ", persisted_last_applied=", persistent_state.last_applied,
-          ", replay_from=", last_applied_ + 1);
+          ", replay_from=", last_applied_ + 1,
+          ", torn_tail_truncated=", recovery_report.torn_tail_truncated,
+          ", index_rebuilt=", recovery_report.index_rebuilt);
     }
     else
     {
       log_.push_back(LogEntry{0, 0, LogEntryType::kNoOp,
-                                   kLogEntryEncodingVersion, {}});
+                              kLogEntryEncodingVersion, {}});
     }
 
     if (snapshot_config_.enabled && snapshot_config_.load_on_startup)
@@ -156,7 +152,7 @@ namespace raftdemo
       }
     }
     Log(NodeTag(config_.node_id),
-        "restart recovery complete, has_persisted_state=", has_state,
+        "restart recovery complete, has_persisted_state=", recovery_report.hard_state_loaded,
         ", term=", current_term_, ", voted_for=", voted_for_,
         ", commit_index=", commit_index_, ", last_applied=", last_applied_,
         ", last_snapshot_index=", last_snapshot_index_,
@@ -232,9 +228,9 @@ namespace raftdemo
     {
       std::lock_guard<std::mutex> lk(mu_);
       std::string persist_error;
-      if (!PersistStateLocked(&persist_error))
+      if (!PersistHardStateLocked(&persist_error))
       {
-        Log(NodeTag(config_.node_id), "persist state on stop failed: ", persist_error);
+        Log(NodeTag(config_.node_id), "persist hard state on stop failed: ", persist_error);
       }
     }
 
@@ -550,7 +546,7 @@ namespace raftdemo
     ++storage_persist_failure_count_;
   }
 
-  bool RaftNode::PersistStateLocked(std::string *reason)
+  bool RaftNode::PersistHardStateLocked(std::string *reason)
   {
     if (!storage_)
     {
@@ -561,22 +557,133 @@ namespace raftdemo
       return false;
     }
 
-    PersistentRaftState state;
-    state.current_term = current_term_;
-    state.voted_for = voted_for_;
-    state.commit_index = commit_index_;
-    state.last_applied = last_applied_;
-    state.log = log_;
-    const bool ok = storage_->Save(state, reason);
-    if (!ok)
+    RaftHardState hard_state;
+    hard_state.current_term = current_term_;
+    hard_state.voted_for = voted_for_;
+    hard_state.commit_index = commit_index_;
+    RaftStorageError error;
+    if (!storage_->SaveHardState(hard_state, &error))
     {
-      if (reason != nullptr && reason->empty())
+      if (reason != nullptr)
       {
-        *reason = "persist raft state failed";
+        *reason = FormatRaftStorageError(error);
       }
       RecordStoragePersistFailure();
+      return false;
     }
-    return ok;
+    return true;
+  }
+
+  bool RaftNode::PersistLogAppendLocked(const std::vector<LogEntry> &entries,
+                                        std::string *reason)
+  {
+    if (entries.empty())
+    {
+      return true;
+    }
+    if (!storage_)
+    {
+      if (reason != nullptr)
+      {
+        *reason = "storage is null";
+      }
+      return false;
+    }
+
+    RaftStorageError error;
+    if (!storage_->Append(entries, &error))
+    {
+      if (reason != nullptr)
+      {
+        *reason = FormatRaftStorageError(error);
+      }
+      RecordStoragePersistFailure();
+      return false;
+    }
+    if (!storage_->SyncThrough(entries.back().index, &error))
+    {
+      if (reason != nullptr)
+      {
+        *reason = FormatRaftStorageError(error);
+      }
+      RecordStoragePersistFailure();
+      return false;
+    }
+    return true;
+  }
+
+  bool RaftNode::PersistLogTruncateLocked(std::uint64_t first_invalid_index,
+                                          std::string *reason)
+  {
+    if (!storage_)
+    {
+      if (reason != nullptr)
+      {
+        *reason = "storage is null";
+      }
+      return false;
+    }
+    RaftStorageError error;
+    if (!storage_->TruncateSuffix(first_invalid_index, &error))
+    {
+      if (reason != nullptr)
+      {
+        *reason = FormatRaftStorageError(error);
+      }
+      RecordStoragePersistFailure();
+      return false;
+    }
+    return true;
+  }
+
+  bool RaftNode::PersistSnapshotCompactedLocked(std::uint64_t snapshot_index,
+                                                std::string *reason)
+  {
+    if (!storage_)
+    {
+      if (reason != nullptr)
+      {
+        *reason = "storage is null";
+      }
+      return false;
+    }
+    if (snapshot_index == 0)
+    {
+      if (reason != nullptr)
+      {
+        *reason = "kCompactUnsafe: snapshot_index must be greater than 0";
+      }
+      RecordStoragePersistFailure();
+      return false;
+    }
+
+    RaftStorageError error;
+    // 快照文件已持久化后才登记安全边界，供 CompactPrefix 安全门禁校验。
+    storage_->SetSnapshotSafeIndex(snapshot_index);
+
+    // 内存日志没有快照边界之后的保留后缀时，清掉 WAL 中可能残留的旧尾部。
+    if (LastLogIndexLocked() <= snapshot_index)
+    {
+      if (!storage_->TruncateSuffix(SafeAddOne(snapshot_index), &error))
+      {
+        if (reason != nullptr)
+        {
+          *reason = FormatRaftStorageError(error);
+        }
+        RecordStoragePersistFailure();
+        return false;
+      }
+    }
+    if (!storage_->CompactPrefix(snapshot_index, &error))
+    {
+      if (reason != nullptr)
+      {
+        *reason = FormatRaftStorageError(error);
+      }
+      RecordStoragePersistFailure();
+      return false;
+    }
+    return PersistHardStateLocked(reason);
   }
 
 } // namespace raftdemo

@@ -138,13 +138,9 @@ namespace raftdemo
         std::lock_guard<std::mutex> lk(mu_);
         if (last_applied_ < apply_index)
         {
+          // last_applied 不落盘：commit_index 已在推进时写入 HardState，
+          // 重启后由快照 + 已提交日志重放重建状态机。
           last_applied_ = apply_index;
-          std::string persist_error;
-          if (!PersistStateLocked(&persist_error))
-          {
-            Log(NodeTag(config_.node_id), "persist last applied after apply failed: ", persist_error);
-            return {false, persist_error};
-          }
         }
         MaybeScheduleSnapshotLocked(false);
       }

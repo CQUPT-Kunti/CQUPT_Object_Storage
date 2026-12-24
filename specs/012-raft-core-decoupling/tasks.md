@@ -41,8 +41,8 @@ description: "Raft Core 10 阶段重构的有序实施任务"
 
 ## 阶段 3：WAL 与 HardState 完整持久化重构
 
-- [ ] T010 `IRaftStorage` 扩为 `Append / SyncThrough / SaveHardState / ReadRange / TruncateSuffix / CompactPrefix`；WAL 按字节分段、维护 `Index → (段, 偏移)`、单帧校验、HardState 独立原子保存；删除全量日志重写。依赖：T008。完成：重启恢复不丢已提交条目，torn write 可识别并截断。需求：FR-006、SC-10。
-- [ ] T011 压缩安全门禁：未满足快照安全条件时拒绝 `CompactPrefix` / 删除 WAL，拒绝路径返回明确错误；覆盖段 rollover、索引失效、帧校验失败。依赖：T010。完成：拒绝场景有明确错误码与测试。需求：FR-006、SC-13。
+- [x] T010 `IRaftStorage` 扩为 `Append / SyncThrough / SaveHardState / ReadRange / TruncateSuffix / CompactPrefix`；WAL 按字节分段、维护 `Index → (段, 偏移)`、单帧校验、HardState 独立原子保存；删除全量日志重写。依赖：T008。完成：重启恢复不丢已提交条目，torn write 可识别并截断。需求：FR-006、SC-10。
+- [x] T011 压缩安全门禁：未满足快照安全条件时拒绝 `CompactPrefix` / 删除 WAL，拒绝路径返回明确错误；覆盖段 rollover、索引失效、帧校验失败。依赖：T010。完成：拒绝场景有明确错误码与测试。需求：FR-006、SC-13。
 
 ---
 

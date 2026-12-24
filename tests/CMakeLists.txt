@@ -1142,3 +1142,29 @@ gtest_discover_tests(test_raft_core_standalone
   PROPERTIES
     LABELS "platform-neutral"
 )
+
+# =========================
+# WAL + HardState test（阶段 3）：
+# 仅链接 raft_core，验证段 rollover、torn tail、索引重建、硬状态原子保存与压缩安全门禁。
+# =========================
+add_executable(test_raft_wal_hardstate
+  test_raft_wal_hardstate.cpp
+)
+
+target_link_libraries(test_raft_wal_hardstate
+  PRIVATE
+    raft_core
+    GTest::gtest_main
+)
+
+target_include_directories(test_raft_wal_hardstate
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+gtest_discover_tests(test_raft_wal_hardstate
+  DISCOVERY_TIMEOUT 60
+  DISCOVERY_MODE PRE_TEST
+  PROPERTIES
+    LABELS "platform-neutral"
+)

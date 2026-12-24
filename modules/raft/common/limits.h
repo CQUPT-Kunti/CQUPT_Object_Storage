@@ -19,6 +19,9 @@ namespace raftdemo
 
     // AppendEntries 单次最多携带的日志条数（防止极小条目构造超大请求）。
     std::size_t max_append_entries_count{256U};
+
+    // WAL 段文件按字节 rollover 的阈值（默认 4 MiB），每个 Group 独立配置。
+    std::size_t wal_segment_bytes{4U * 1024U * 1024U};
   };
 
   // 存储层读取损坏数据时单条 payload 的安全上限：仅用于识别损坏 header、避免超大分配，
@@ -55,6 +58,10 @@ namespace raftdemo
     if (limits.max_append_entries_count == 0)
     {
       return "max_append_entries_count must be greater than 0";
+    }
+    if (limits.wal_segment_bytes == 0)
+    {
+      return "wal_segment_bytes must be greater than 0";
     }
     const std::size_t max_int =
         static_cast<std::size_t>(std::numeric_limits<int>::max());

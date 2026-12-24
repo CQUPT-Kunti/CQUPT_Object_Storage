@@ -163,7 +163,7 @@ namespace raftdemo
       leader_id_ = -1;
 
       std::string persist_error;
-      if (!PersistStateLocked(&persist_error))
+      if (!PersistHardStateLocked(&persist_error))
       {
         role_ = old_role;
         current_term_ = old_term;
@@ -384,7 +384,7 @@ namespace raftdemo
     if (hard_state_changed)
     {
       std::string persist_error;
-      persist_ok = PersistStateLocked(&persist_error);
+      persist_ok = PersistHardStateLocked(&persist_error);
       if (!persist_ok)
       {
         Log(NodeTag(config_.node_id), "persist follower hard state failed: ", persist_error);
@@ -482,7 +482,7 @@ namespace raftdemo
       voted_for_ = request.candidate_id();
 
       std::string persist_error;
-      if (PersistStateLocked(&persist_error))
+      if (PersistHardStateLocked(&persist_error))
       {
         response->set_vote_granted(true);
         ResetElectionTimerLocked();

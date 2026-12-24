@@ -365,7 +365,11 @@ namespace raftdemo
         std::chrono::steady_clock::time_point deadline);
     void AdvanceCommitIndexUnlocked();
     ApplyResult ApplyCommittedEntries();
-    bool PersistStateLocked(std::string *reason);
+    // 持久化拆分：HardState 原子保存、日志追加、尾部截断、快照后压缩。
+    bool PersistHardStateLocked(std::string *reason);
+    bool PersistLogAppendLocked(const std::vector<LogEntry> &entries, std::string *reason);
+    bool PersistLogTruncateLocked(std::uint64_t first_invalid_index, std::string *reason);
+    bool PersistSnapshotCompactedLocked(std::uint64_t snapshot_index, std::string *reason);
     bool ProposeNoOpEntry();
     bool IsAtomicBatchPromotionCommand(const std::string &command_data) const;
     ApplyResult ApplyAtomicBatchPromotionCommand(

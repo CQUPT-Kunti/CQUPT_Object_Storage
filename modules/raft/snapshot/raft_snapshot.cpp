@@ -371,12 +371,14 @@ namespace raftdemo
         return;
       }
 
+      // 快照文件已持久化：登记安全边界后再压缩 WAL 前缀。
+      storage_->SetSnapshotSafeIndex(boundary->index);
       CompactLogPrefixLocked(boundary->index, boundary->term);
       commit_index_ = std::max<std::uint64_t>(commit_index_, boundary->index);
       last_applied_ = boundary->index;
 
       std::string persist_error;
-      if (!PersistStateLocked(&persist_error))
+      if (!PersistSnapshotCompactedLocked(boundary->index, &persist_error))
       {
         response->set_term(current_term_);
         response->set_last_log_index(LastLogIndexLocked());
@@ -518,12 +520,14 @@ namespace raftdemo
 
       {
         std::lock_guard<std::mutex> lk(mu_);
+        // 启动时加载到已持久化快照：登记安全边界并压缩其覆盖的 WAL 前缀。
+        storage_->SetSnapshotSafeIndex(boundary->index);
         CompactLogPrefixLocked(boundary->index, boundary->term);
         commit_index_ = std::max<std::uint64_t>(commit_index_, boundary->index);
         last_applied_ = boundary->index;
 
         std::string persist_error;
-        if (!PersistStateLocked(&persist_error))
+        if (!PersistSnapshotCompactedLocked(boundary->index, &persist_error))
         {
           if (reason != nullptr)
           {
@@ -606,9 +610,11 @@ namespace raftdemo
             std::lock_guard<std::mutex> lk(mu_);
             if (snapshot_index > last_snapshot_index_)
             {
+              // 快照文件已持久化：登记安全边界后压缩覆盖的 WAL 前缀。
+              storage_->SetSnapshotSafeIndex(snapshot_index);
               CompactLogPrefixLocked(snapshot_index, snapshot_term);
               std::string persist_error;
-              if (!PersistStateLocked(&persist_error))
+              if (!PersistSnapshotCompactedLocked(snapshot_index, &persist_error))
               {
                 Log(NodeTag(config_.node_id), "persist compacted raft state failed: ", persist_error);
               }

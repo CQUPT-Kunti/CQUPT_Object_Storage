@@ -170,3 +170,15 @@ Store / StorageNode / 集成对象存储 / View / Cluster 等测试（`store_*`�
 - Apply：按 `EntryType` 分派，业务条目走 `IStateMachine::Apply(span<const uint8_t>)`；NoOp / 成员变更 / 快照边界不进入业务 Apply，仅通过可选 `OnInternalEntryApplied` 推进已应用边界。
 - 编译：`raft_core`、`raft_metadata_app`、`raft_demo`、`metadata_node_app` 编译通过（未修改/未编译旧测试，按约定留待新测试文件）。
 - 临时验证程序（仓库外，已清理）结果：三副本对 0 字节 / 非法 UTF-8 / 恰好 4 MiB 载荷按相同顺序应用；4 MiB+1 与 10 MiB 返回 `kInvalidCommand` 且消息包含 `max_entry_bytes`；三节点停止后单节点重启从 v2 段文件重放 3 条二进制条目一致。
+
+
+## 9. 阶段 3（T010–T011）验证记录
+
+- `IRaftStorage` 重构为增量 WAL 接口：`Load`（恢复报告）、`Append`、`SyncThrough`、`SaveHardState`、`ReadRange`、`TruncateSuffix`、`SetSnapshotSafeIndex` / `CompactPrefix`；错误类型 `RaftStorageErrorKind` 覆盖 `kCorruptedFrame / kCorruptedIndex / kMissingSegment / kNonContiguousLog / kHardStateInconsistent / kCompactUnsafe / kUnsupportedFormat / kInvalidArgument / kIoError`。
+- 物理布局：`hard_state.bin` 独立原子保存（CRC + tmp + fsync + rename + dir fsync）；`log/segment_<id>.wal` 按 `RaftLimits::wal_segment_bytes`（默认 4 MiB，每个节点/Group 独立）rollover，帧含显式 `entry_type / encoding_version` 与 CRC32；`log/wal.index` 维护 `Index -> (segment_id, offset)`。
+- 恢复语义：尾部未写完帧（torn write）截断到最后一个完整帧并写 `report.diagnostics`；索引缺失/损坏/映射不一致时降级扫描段文件重建索引并标记 `index_rebuilt`；帧 CRC 失败、段缺失、日志 index 不连续、HardState 与 WAL 不一致（含 commit_index 超过最后日志、有 WAL 无 HardState）返回明确错误类型。
+- 压缩安全门禁：`CompactPrefix` 仅当 `safe_index > 0` 且 `<= SnapshotSafeIndex` 时允许，否则返回 `kCompactUnsafe` 且不删除任何 WAL；快照持久化后由 `PersistSnapshotCompactedLocked` 登记边界、清理无后缀时的 WAL 尾部、压缩前缀并保存 HardState。
+- 删除全量日志重写：`RaftNode` 持久化拆为 `PersistHardStateLocked / PersistLogAppendLocked / PersistLogTruncateLocked / PersistSnapshotCompactedLocked`；`AppendLocalLogUnlocked` 改为单条追加 + `SyncThrough`，失败回滚并截断 WAL 尾部；`OnAppendEntries` 冲突路径先 `TruncateSuffix` 再追加新后缀；`Apply` 不再持久化 `last_applied`（commit_index 在 HardState 中，重启靠快照 + 已提交日志重放重建状态机）；选举/投票/commit 推进只保存 HardState。
+- 新增测试 `tests/test_raft_wal_hardstate.cpp`（仅链接 `raft_core + GTest`，10/10 通过）：二进制载荷 round-trip、0 字节、段 rollover（3 段）、torn tail 截断、帧 CRC 失败 `kCorruptedFrame`、HardState 原子保存/损坏 `kHardStateInconsistent`、commit 超过 WAL 拒绝、索引损坏/缺失重建（诊断）、中间段缺失 `kMissingSegment`、`TruncateSuffix` 重写尾部并重新追加、`CompactPrefix` 未满足快照边界拒绝与满足后压缩（单段边界重写、全部清空后再追加）。
+- 仓库外临时冒烟（已清理）：单节点提议 3 条二进制载荷 → `hard_state.bin + segment_*.wal + wal.index` → 重启从 WAL 重放 3 条一致并可继续提议；快照场景（threshold=2）生成 snapshot@6 后 WAL 前缀压缩清空，重启加载快照恢复到边界 6 且业务记录一致。
+- 编译：`raft_core`、`raft_metadata_app`、`raft_demo`、`metadata_node_app` 通过；未修改旧测试（按约定）。改动未提交。
