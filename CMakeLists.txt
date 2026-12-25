@@ -387,6 +387,8 @@ set(RAFT_CORE_SOURCES
   modules/raft/core/raft_node.cpp
   modules/raft/core/raft_node_internal.cpp
   modules/raft/core/raft_membership.cpp
+  modules/raft/group/group_id.cpp
+  modules/raft/group/raft_group_manager.cpp
   modules/raft/election/raft_election.cpp
   modules/raft/log/raft_log.cpp
   modules/raft/proposal/raft_proposal.cpp

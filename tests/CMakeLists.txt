@@ -1194,3 +1194,30 @@ gtest_discover_tests(test_raft_replication_concurrency
   PROPERTIES
     LABELS "platform-neutral"
 )
+
+# =========================
+# Multi-Raft / Group isolation test（阶段 5）：
+# 仅链接 raft_core，覆盖 GroupId、GroupManager 路由、未知 GroupId 拒绝、存储/快照命名空间隔离、
+# 多组并发与故障隔离、同一 OSD 在 A 组 Leader / B 组 Follower。
+# =========================
+add_executable(test_raft_multi_group
+  test_raft_multi_group.cpp
+)
+
+target_link_libraries(test_raft_multi_group
+  PRIVATE
+    raft_core
+    GTest::gtest_main
+)
+
+target_include_directories(test_raft_multi_group
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+gtest_discover_tests(test_raft_multi_group
+  DISCOVERY_TIMEOUT 60
+  DISCOVERY_MODE PRE_TEST
+  PROPERTIES
+    LABELS "platform-neutral"
+)

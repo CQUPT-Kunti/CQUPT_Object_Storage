@@ -55,8 +55,8 @@ description: "Raft Core 10 阶段重构的有序实施任务"
 
 ## 阶段 5：Multi-Raft GroupManager 与 Group 隔离
 
-- [ ] T014 落地 `modules/raft/group/`：`GroupId{type,id}`、`RaftGroupManager`、按 Group 隔离全部共识状态与存储/快照命名空间；未知 GroupId 明确拒绝不回落默认组；进程级资源可共享。依赖：T004。完成：同进程多 Group 并发运行。需求：FR-003、FR-009、SC-12。
-- [ ] T015 隔离验证：A 组故障/抖动下 B 组不受影响；同一 OSD 在 A 组为 Leader、B 组为 Follower。依赖：T014。完成：隔离测试覆盖状态、日志、快照、成员。需求：FR-003、SC-12。
+- [x] T014 落地 `modules/raft/group/`：`GroupId{type,id}`、`RaftGroupManager`、按 Group 隔离全部共识状态与存储/快照命名空间；未知 GroupId 明确拒绝不回落默认组；进程级资源可共享。依赖：T004。完成：同进程多 Group 并发运行。需求：FR-003、FR-009、SC-12。
+- [x] T015 隔离验证：A 组故障/抖动下 B 组不受影响；同一 OSD 在 A 组为 Leader、B 组为 Follower。依赖：T014。完成：隔离测试覆盖状态、日志、快照、成员。需求：FR-003、SC-12。
 
 ---
 
