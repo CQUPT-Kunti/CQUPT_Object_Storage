@@ -45,7 +45,12 @@ namespace raftdemo
 
         if (last_applied_ < last_snapshot_index_)
         {
-          last_applied_ = last_snapshot_index_;
+          // 快照边界只有在状态机实际恢复并核对通过后才能推进；这里出现落后说明
+          // 内存状态并未真正恢复到快照，禁止静默跳过重放。
+          std::ostringstream oss;
+          oss << "last_applied is behind snapshot boundary without restored state: last_applied="
+              << last_applied_ << ", last_snapshot_index=" << last_snapshot_index_;
+          return {false, oss.str()};
         }
 
         if (last_applied_ >= commit_index_)

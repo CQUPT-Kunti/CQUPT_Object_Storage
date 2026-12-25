@@ -300,11 +300,13 @@ namespace raftdemo
     const LogEntry *LogAtIndexLocked(std::uint64_t index) const;
     std::uint64_t TermAtIndexLocked(std::uint64_t index) const;
     std::uint64_t FirstIndexOfTermLocked(std::uint64_t term) const;
-    void CompactLogPrefixLocked(std::uint64_t last_included_index,
-                                std::uint64_t last_included_term);
-    void RestoreLogAfterSnapshotLocked(std::uint64_t last_included_index,
+    bool CompactLogPrefixLocked(std::uint64_t last_included_index,
+                                std::uint64_t last_included_term,
+                                std::string *reason);
+    bool RestoreLogAfterSnapshotLocked(std::uint64_t last_included_index,
                                        std::uint64_t last_included_term,
-                                       bool keep_suffix_when_boundary_matches);
+                                       bool keep_suffix_when_boundary_matches,
+                                       std::string *reason);
     void SetAppendEntriesConflictHintLocked(std::uint64_t probe_index,
                                             raft::AppendEntriesResponse *response) const;
 

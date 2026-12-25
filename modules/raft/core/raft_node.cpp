@@ -129,7 +129,7 @@ namespace raftdemo
     if (snapshot_config_.enabled && snapshot_config_.load_on_startup)
     {
       std::string snapshot_error;
-      if (!LoadLatestSnapshotOnStartup(&snapshot_error) && !snapshot_error.empty())
+      if (!LoadLatestSnapshotOnStartup(&snapshot_error))
       {
         throw std::runtime_error("failed to load snapshot for node " +
                                  std::to_string(config_.node_id) + ": " + snapshot_error);
@@ -508,10 +508,18 @@ namespace raftdemo
     {
       return FailPersist(reason, "kCompactUnsafe: snapshot_index must be greater than 0");
     }
+    if (storage_->SnapshotSafeIndex() < snapshot_index)
+    {
+      return FailPersist(
+          reason,
+          "kCompactUnsafe: snapshot safety boundary not satisfied, snapshot_index=" +
+              std::to_string(snapshot_index) +
+              ", snapshot_safe_index=" +
+              std::to_string(storage_->SnapshotSafeIndex()));
+    }
 
     RaftStorageError error;
-    // 快照文件已持久化后才登记安全边界，供 CompactPrefix 安全门禁校验。
-    storage_->SetSnapshotSafeIndex(snapshot_index);
+    // 安全边界只能由已校验的持久化快照在调用前登记，这里不再自授安全边界。
 
     // 内存日志没有快照边界之后的保留后缀时，清掉 WAL 中可能残留的旧尾部。
     if (LastLogIndexLocked() <= snapshot_index)

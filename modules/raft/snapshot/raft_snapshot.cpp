@@ -62,6 +62,104 @@ namespace raftdemo
       }
       return SnapshotAppliedBoundary{boundary->index, boundary->term};
     }
+
+    bool SnapshotMetaMatches(const SnapshotMeta &meta,
+                             const std::uint64_t expected_index,
+                             const std::uint64_t expected_term,
+                             std::string *reason)
+    {
+      if (meta.last_included_index == expected_index &&
+          meta.last_included_term == expected_term)
+      {
+        return true;
+      }
+      if (reason != nullptr)
+      {
+        std::ostringstream oss;
+        oss << "snapshot metadata mismatch, expected_index=" << expected_index
+            << ", expected_term=" << expected_term
+            << ", actual_index=" << meta.last_included_index
+            << ", actual_term=" << meta.last_included_term;
+        *reason = oss.str();
+      }
+      return false;
+    }
+
+    // 启动恢复前核对候选快照能否与当前 WAL 连续衔接：
+    // - 快照覆盖点必须为正 index/term；
+    // - WAL 若保留覆盖点之后的条目，必须从 index+1 开始连续，不能有洞；
+    // - 已提交边界高于快照时必须能从保留 WAL 重放到 commit_index。
+    bool IsSnapshotBridgeableToLog(const SnapshotMeta &meta,
+                                   const std::vector<LogEntry> &log,
+                                   const std::uint64_t commit_index,
+                                   std::string *reason)
+    {
+      if (meta.last_included_index == 0 || meta.last_included_term == 0)
+      {
+        if (reason != nullptr)
+        {
+          *reason = "invalid snapshot boundary: index=" +
+                    std::to_string(meta.last_included_index) +
+                    ", term=" + std::to_string(meta.last_included_term);
+        }
+        return false;
+      }
+
+      bool has_suffix = false;
+      for (const auto &record : log)
+      {
+        if (record.index < meta.last_included_index)
+        {
+          continue;
+        }
+        if (record.index == meta.last_included_index)
+        {
+          if (record.term != meta.last_included_term)
+          {
+            if (reason != nullptr)
+            {
+              *reason = "snapshot boundary term conflicts with WAL: snapshot_index=" +
+                        std::to_string(meta.last_included_index) +
+                        ", snapshot_term=" + std::to_string(meta.last_included_term) +
+                        ", wal_term=" + std::to_string(record.term);
+            }
+            return false;
+          }
+          continue;
+        }
+        // record.index > snapshot index
+        if (record.index != SafeAddOne(meta.last_included_index))
+        {
+          if (reason != nullptr)
+          {
+            *reason = "snapshot cannot bridge to WAL suffix: expected_suffix_start=" +
+                      std::to_string(SafeAddOne(meta.last_included_index)) +
+                      ", actual_suffix_start=" + std::to_string(record.index);
+          }
+          return false;
+        }
+        has_suffix = true;
+        break;
+      }
+
+      if (commit_index > meta.last_included_index)
+      {
+        const std::uint64_t last_log_index =
+            log.empty() ? 0 : log.back().index;
+        if (!has_suffix || last_log_index < commit_index)
+        {
+          if (reason != nullptr)
+          {
+            *reason = "snapshot is behind persisted commit_index without replayable WAL suffix: "
+                      "snapshot_index=" + std::to_string(meta.last_included_index) +
+                      ", commit_index=" + std::to_string(commit_index) +
+                      ", last_log_index=" + std::to_string(last_log_index);
+          }
+          return false;
+        }
+      }
+      return true;
+    }
   } // namespace
 
   void RaftNode::ResetSnapshotTimerLocked()
@@ -292,12 +390,30 @@ namespace raftdemo
         ResetElectionTimerLocked();
       }
 
+      if (request.last_included_index() == 0)
+      {
+        response->set_message("invalid snapshot boundary: last_included_index must be greater than 0");
+        return;
+      }
       if (request.last_included_index() <= last_snapshot_index_)
       {
-        response->set_term(current_term_);
+        if (request.last_included_index() == last_snapshot_index_ &&
+            request.last_included_term() != last_snapshot_term_)
+        {
+          response->set_message("snapshot boundary term conflict at installed index");
+          return;
+        }
         response->set_success(true);
         response->set_last_log_index(LastLogIndexLocked());
         response->set_message("snapshot already installed");
+        return;
+      }
+      // Follower 已提交的状态比该快照更新时，拒绝把已应用内存回退到更旧快照。
+      if (request.last_included_index() <= commit_index_)
+      {
+        response->set_success(true);
+        response->set_last_log_index(LastLogIndexLocked());
+        response->set_message("snapshot superseded by committed state");
         return;
       }
     }
@@ -332,6 +448,24 @@ namespace raftdemo
       }
     }
 
+    bool snapshot_already_persisted = false;
+    {
+      SnapshotListResult existing;
+      std::string list_error;
+      if (snapshot_storage_->ListSnapshotsWithDiagnostics(&existing, &list_error))
+      {
+        for (const auto &candidate : existing.snapshots)
+        {
+          if (candidate.last_included_index == request.last_included_index() &&
+              candidate.last_included_term == request.last_included_term())
+          {
+            snapshot_already_persisted = true;
+            break;
+          }
+        }
+      }
+    }
+
     SnapshotMeta saved_meta;
     std::string save_error;
     if (!snapshot_storage_->SaveSnapshotFile(temp_path.string(), request.last_included_index(),
@@ -342,54 +476,144 @@ namespace raftdemo
       return;
     }
 
+    std::string meta_error;
+    if (!SnapshotMetaMatches(saved_meta, request.last_included_index(),
+                             request.last_included_term(), &meta_error))
+    {
+      response->set_message("persisted snapshot metadata mismatch: " + meta_error);
+      if (!snapshot_already_persisted)
+      {
+        std::filesystem::remove_all(saved_meta.snapshot_dir, ec);
+      }
+      return;
+    }
+
+    bool adopted_state = false;
     {
       std::lock_guard<std::mutex> apply_lk(apply_mu_);
-      SnapshotResult load_result = state_machine_->LoadSnapshot(saved_meta.snapshot_path);
-      if (!load_result.Ok())
+
+      const std::filesystem::path backup_path = std::filesystem::path(snapshot_config_.snapshot_dir) /
+                                                ("install_rollback_node_" + std::to_string(config_.node_id) + ".bin");
+      SnapshotResult backup_result = state_machine_->SaveSnapshot(backup_path.string());
+      if (!backup_result.Ok())
       {
-        response->set_message("load installed snapshot failed: " + load_result.message);
-        return;
+        response->set_message("save rollback state before install snapshot failed: " + backup_result.message);
+      }
+      else
+      {
+        SnapshotResult load_result = state_machine_->LoadSnapshot(saved_meta.snapshot_path);
+        std::string boundary_error;
+        std::optional<SnapshotAppliedBoundary> boundary;
+        if (load_result.Ok())
+        {
+          boundary = ResolveLoadedSnapshotAppliedBoundary(
+              *state_machine_,
+              request.last_included_index(),
+              request.last_included_term(),
+              &boundary_error);
+        }
+
+        if (!load_result.Ok() || !boundary.has_value())
+        {
+          response->set_message(!load_result.Ok()
+                                    ? "load installed snapshot failed: " + load_result.message
+                                    : "load installed snapshot boundary check failed: " + boundary_error);
+          SnapshotResult restore_result = state_machine_->LoadSnapshot(backup_path.string());
+          if (!restore_result.Ok())
+          {
+            Log(NodeTag(config_.node_id), "restore rollback snapshot failed: ",
+                restore_result.message);
+          }
+        }
+        else
+        {
+          std::string state_error;
+          bool persist_failed = false;
+          {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (request.term() < current_term_)
+            {
+              state_error = "term changed while installing snapshot";
+            }
+            else if (request.last_included_index() <= last_snapshot_index_)
+            {
+              state_error = "snapshot superseded during install";
+            }
+            else
+            {
+              std::string compact_error;
+              if (!CompactLogPrefixLocked(boundary->index, boundary->term, &compact_error))
+              {
+                state_error = "compact log prefix after snapshot failed: " + compact_error;
+              }
+              else
+              {
+                adopted_state = true;
+                storage_->SetSnapshotSafeIndex(boundary->index);
+                commit_index_ = std::max<std::uint64_t>(commit_index_, boundary->index);
+                last_applied_ = boundary->index;
+
+                std::string persist_error;
+                if (!PersistSnapshotCompactedLocked(boundary->index, &persist_error))
+                {
+                  persist_failed = true;
+                  response->set_term(current_term_);
+                  response->set_last_log_index(LastLogIndexLocked());
+                  response->set_message("persist installed snapshot raft state failed: " + persist_error);
+                }
+                else
+                {
+                  response->set_term(current_term_);
+                  response->set_success(true);
+                  response->set_last_log_index(LastLogIndexLocked());
+                  response->set_message("snapshot installed");
+                }
+              }
+            }
+            if (!state_error.empty())
+            {
+              response->set_term(current_term_);
+              response->set_last_log_index(LastLogIndexLocked());
+              response->set_message(state_error);
+            }
+          }
+
+          if (!adopted_state)
+          {
+            SnapshotResult restore_result = state_machine_->LoadSnapshot(backup_path.string());
+            if (!restore_result.Ok())
+            {
+              Log(NodeTag(config_.node_id), "restore rollback snapshot failed: ",
+                  restore_result.message);
+            }
+          }
+          else if (persist_failed)
+          {
+            // 快照内存状态和日志边界已切换成功，保留该状态；由下一次重试或重启完成持久化确认。
+            Log(NodeTag(config_.node_id), "persist compacted state after install snapshot failed: ",
+                response->message());
+          }
+        }
+
+        ec.clear();
+        std::filesystem::remove(backup_path, ec);
       }
 
-      std::string boundary_error;
-      const auto boundary = ResolveLoadedSnapshotAppliedBoundary(
-          *state_machine_,
-          request.last_included_index(),
-          request.last_included_term(),
-          &boundary_error);
-      if (!boundary.has_value())
+      if (!adopted_state && !snapshot_already_persisted)
       {
-        response->set_message("load installed snapshot boundary check failed: " + boundary_error);
-        return;
+        ec.clear();
+        std::filesystem::remove_all(saved_meta.snapshot_dir, ec);
+        if (ec)
+        {
+          Log(NodeTag(config_.node_id), "remove rejected installed snapshot failed: ",
+              saved_meta.snapshot_dir, ", error=", ec.message());
+        }
       }
+    }
 
-      std::lock_guard<std::mutex> lk(mu_);
-      if (request.term() < current_term_)
-      {
-        response->set_term(current_term_);
-        response->set_message("term changed while installing snapshot");
-        return;
-      }
-
-      // 快照文件已持久化：登记安全边界后再压缩 WAL 前缀。
-      storage_->SetSnapshotSafeIndex(boundary->index);
-      CompactLogPrefixLocked(boundary->index, boundary->term);
-      commit_index_ = std::max<std::uint64_t>(commit_index_, boundary->index);
-      last_applied_ = boundary->index;
-
-      std::string persist_error;
-      if (!PersistSnapshotCompactedLocked(boundary->index, &persist_error))
-      {
-        response->set_term(current_term_);
-        response->set_last_log_index(LastLogIndexLocked());
-        response->set_message("persist installed snapshot raft state failed: " + persist_error);
-        return;
-      }
-
-      response->set_term(current_term_);
-      response->set_success(true);
-      response->set_last_log_index(LastLogIndexLocked());
-      response->set_message("snapshot installed");
+    if (!adopted_state)
+    {
+      return;
     }
 
     std::string prune_error;
@@ -491,17 +715,31 @@ namespace raftdemo
           ", reason=", issue.reason);
     }
 
+    bool state_machine_loaded = false;
+    std::string last_rejection;
     for (const auto &meta : snapshots)
     {
+      std::string bridge_error;
+      if (!IsSnapshotBridgeableToLog(meta, log_, commit_index_, &bridge_error))
+      {
+        last_rejection = bridge_error;
+        Log(NodeTag(config_.node_id), "skip snapshot incompatible with WAL: ", meta.snapshot_path,
+            ", index=", meta.last_included_index, ", term=", meta.last_included_term,
+            ", reason=", bridge_error);
+        continue;
+      }
+
       SnapshotResult load_result = state_machine_->LoadSnapshot(meta.snapshot_path);
       if (!load_result.Ok())
       {
+        last_rejection = load_result.message;
         Log(NodeTag(config_.node_id), "skip invalid snapshot ", meta.snapshot_path,
             ", index=", meta.last_included_index,
             ", term=", meta.last_included_term,
             ", reason=", load_result.message);
         continue;
       }
+      state_machine_loaded = true;
 
       std::string boundary_error;
       const auto boundary = ResolveLoadedSnapshotAppliedBoundary(
@@ -511,6 +749,7 @@ namespace raftdemo
           &boundary_error);
       if (!boundary.has_value())
       {
+        last_rejection = boundary_error;
         Log(NodeTag(config_.node_id), "skip invalid snapshot ", meta.snapshot_path,
             ", index=", meta.last_included_index,
             ", term=", meta.last_included_term,
@@ -520,12 +759,18 @@ namespace raftdemo
 
       {
         std::lock_guard<std::mutex> lk(mu_);
-        // 启动时加载到已持久化快照：登记安全边界并压缩其覆盖的 WAL 前缀。
+        std::string compact_error;
+        if (!CompactLogPrefixLocked(boundary->index, boundary->term, &compact_error))
+        {
+          if (reason != nullptr)
+          {
+            *reason = compact_error;
+          }
+          Log(NodeTag(config_.node_id), "restore log after snapshot failed: ", compact_error);
+          return false;
+        }
+        // 快照已校验为可信边界并完成日志衔接，才登记安全边界并压缩持久化 WAL 前缀。
         storage_->SetSnapshotSafeIndex(boundary->index);
-        CompactLogPrefixLocked(boundary->index, boundary->term);
-        commit_index_ = std::max<std::uint64_t>(commit_index_, boundary->index);
-        last_applied_ = boundary->index;
-
         std::string persist_error;
         if (!PersistSnapshotCompactedLocked(boundary->index, &persist_error))
         {
@@ -544,6 +789,29 @@ namespace raftdemo
           ", last_snapshot_term=", last_snapshot_term_,
           ", last_log_index=", LastLogIndexLocked());
       return true;
+    }
+
+    if (state_machine_loaded && reason != nullptr)
+    {
+      // 状态机已被某个快照文件改写过但边界均不可信，不能在此基础上继续重放。
+      *reason = "no trusted snapshot matched restored state machine boundary" +
+                (last_rejection.empty() ? std::string{} : ": " + last_rejection);
+    }
+    if (state_machine_loaded)
+    {
+      return false;
+    }
+
+    if (FirstLogIndexLocked() > 1)
+    {
+      if (reason != nullptr)
+      {
+        *reason = "WAL prefix was compacted (first_log_index=" +
+                  std::to_string(FirstLogIndexLocked()) +
+                  ") but no valid snapshot could be loaded" +
+                  (last_rejection.empty() ? std::string{} : ": " + last_rejection);
+      }
+      return false;
     }
 
     Log(NodeTag(config_.node_id),
@@ -591,7 +859,31 @@ namespace raftdemo
           snapshot_index = last_applied_;
           snapshot_term = TermAtIndexLocked(snapshot_index);
         }
-        save_result = state_machine_->SaveSnapshot(temp_path.string());
+        if (snapshot_index == 0 || snapshot_term == 0)
+        {
+          save_result = {SnapshotStatus::kInvalidArgument,
+                         "no applied log boundary available for snapshot"};
+        }
+        else
+        {
+          save_result = state_machine_->SaveSnapshot(temp_path.string());
+          if (save_result.Ok())
+          {
+            // 只有状态机核对自身应用边界与待快照边界一致，才允许持久化并压缩日志。
+            const std::optional<AppliedBoundary> boundary =
+                state_machine_->GetAppliedBoundary();
+            if (boundary.has_value() &&
+                (boundary->index != snapshot_index || boundary->term != snapshot_term))
+            {
+              save_result = {SnapshotStatus::kCorruptedData,
+                             "state machine applied boundary mismatch after SaveSnapshot: "
+                             "expected_index=" + std::to_string(snapshot_index) +
+                                 ", expected_term=" + std::to_string(snapshot_term) +
+                                 ", actual_index=" + std::to_string(boundary->index) +
+                                 ", actual_term=" + std::to_string(boundary->term)};
+            }
+          }
+        }
       }
 
       if (!save_result.Ok())
@@ -602,37 +894,54 @@ namespace raftdemo
       {
         SnapshotMeta meta;
         std::string error;
-        if (snapshot_storage_->SaveSnapshotFile(temp_path.string(), snapshot_index, snapshot_term,
-                                                &meta, &error))
+        if (!snapshot_storage_->SaveSnapshotFile(temp_path.string(), snapshot_index, snapshot_term,
+                                                 &meta, &error))
         {
-          {
-            std::lock_guard<std::mutex> lk(mu_);
-            if (snapshot_index > last_snapshot_index_)
-            {
-              // 快照文件已持久化：登记安全边界后压缩覆盖的 WAL 前缀。
-              storage_->SetSnapshotSafeIndex(snapshot_index);
-              CompactLogPrefixLocked(snapshot_index, snapshot_term);
-              std::string persist_error;
-              if (!PersistSnapshotCompactedLocked(snapshot_index, &persist_error))
-              {
-                Log(NodeTag(config_.node_id), "persist compacted raft state failed: ", persist_error);
-              }
-            }
-          }
-
-          std::string prune_error;
-          if (!snapshot_storage_->PruneSnapshots(snapshot_config_.max_snapshot_count, &prune_error) &&
-              !prune_error.empty())
-          {
-            Log(NodeTag(config_.node_id), "prune snapshots failed: ", prune_error);
-          }
-
-          Log(NodeTag(config_.node_id), "snapshot saved: ", meta.snapshot_path,
-              ", index=", snapshot_index, ", term=", snapshot_term);
+          Log(NodeTag(config_.node_id), "persist snapshot file failed: ", error);
         }
         else
         {
-          Log(NodeTag(config_.node_id), "persist snapshot file failed: ", error);
+          std::string meta_error;
+          if (!SnapshotMetaMatches(meta, snapshot_index, snapshot_term, &meta_error))
+          {
+            Log(NodeTag(config_.node_id),
+                "refuse to compact log prefix after snapshot metadata mismatch: ", meta_error);
+          }
+          else
+          {
+            {
+              std::lock_guard<std::mutex> lk(mu_);
+              if (snapshot_index > last_snapshot_index_)
+              {
+                std::string compact_error;
+                if (!CompactLogPrefixLocked(snapshot_index, snapshot_term, &compact_error))
+                {
+                  Log(NodeTag(config_.node_id),
+                      "refuse to compact log prefix after snapshot: ", compact_error);
+                }
+                else
+                {
+                  // 快照文件已持久化且边界匹配：登记安全边界后才压缩 WAL 前缀。
+                  storage_->SetSnapshotSafeIndex(snapshot_index);
+                  std::string persist_error;
+                  if (!PersistSnapshotCompactedLocked(snapshot_index, &persist_error))
+                  {
+                    Log(NodeTag(config_.node_id), "persist compacted raft state failed: ", persist_error);
+                  }
+                }
+              }
+            }
+
+            std::string prune_error;
+            if (!snapshot_storage_->PruneSnapshots(snapshot_config_.max_snapshot_count, &prune_error) &&
+                !prune_error.empty())
+            {
+              Log(NodeTag(config_.node_id), "prune snapshots failed: ", prune_error);
+            }
+
+            Log(NodeTag(config_.node_id), "snapshot saved: ", meta.snapshot_path,
+                ", index=", snapshot_index, ", term=", snapshot_term);
+          }
         }
       }
 

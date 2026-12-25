@@ -1221,3 +1221,30 @@ gtest_discover_tests(test_raft_multi_group
   PROPERTIES
     LABELS "platform-neutral"
 )
+
+# =========================
+# Snapshot / recovery / log compaction test（阶段 6）：
+# 仅链接 raft_core，覆盖通用快照接口、安全条件压缩门禁、Snapshot→WAL 衔接恢复、
+# 启动/在线安装边界不符拒绝（索引/任期四种组合）与不依赖历史 last_applied。
+# =========================
+add_executable(test_raft_snapshot_stage6
+  test_raft_snapshot_stage6.cpp
+)
+
+target_link_libraries(test_raft_snapshot_stage6
+  PRIVATE
+    raft_core
+    GTest::gtest_main
+)
+
+target_include_directories(test_raft_snapshot_stage6
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+gtest_discover_tests(test_raft_snapshot_stage6
+  DISCOVERY_TIMEOUT 60
+  DISCOVERY_MODE PRE_TEST
+  PROPERTIES
+    LABELS "platform-neutral"
+)

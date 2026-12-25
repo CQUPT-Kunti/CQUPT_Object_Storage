@@ -88,20 +88,27 @@ namespace raftdemo
     return 0;
   }
 
-  void RaftNode::CompactLogPrefixLocked(std::uint64_t last_included_index,
-                                        std::uint64_t last_included_term)
+  bool RaftNode::CompactLogPrefixLocked(std::uint64_t last_included_index,
+                                        std::uint64_t last_included_term,
+                                        std::string *reason)
   {
-    RestoreLogAfterSnapshotLocked(last_included_index, last_included_term, true);
+    return RestoreLogAfterSnapshotLocked(last_included_index, last_included_term,
+                                         true, reason);
   }
 
-  void RaftNode::RestoreLogAfterSnapshotLocked(std::uint64_t last_included_index,
+  bool RaftNode::RestoreLogAfterSnapshotLocked(std::uint64_t last_included_index,
                                                std::uint64_t last_included_term,
-                                               bool keep_suffix_when_boundary_matches)
+                                               bool keep_suffix_when_boundary_matches,
+                                               std::string *reason)
   {
+    if (reason != nullptr)
+    {
+      reason->clear();
+    }
     if (last_included_index <= last_snapshot_index_ && !log_.empty() &&
         log_.front().index == last_snapshot_index_)
     {
-      return;
+      return true;
     }
 
     bool keep_suffix = false;
@@ -120,20 +127,41 @@ namespace raftdemo
       }
     }
 
+    std::vector<LogEntry> suffix;
+    if (keep_suffix)
+    {
+      // 保留后缀必须从快照覆盖点的下一条开始连续，不能制造索引空洞。
+      std::uint64_t expected_index = SafeAddOne(last_included_index);
+      for (const auto &record : log_)
+      {
+        if (record.index <= last_included_index)
+        {
+          continue;
+        }
+        if (record.index != expected_index)
+        {
+          if (reason != nullptr)
+          {
+            *reason = "snapshot log suffix is not contiguous: expected_index=" +
+                      std::to_string(expected_index) +
+                      ", actual_index=" + std::to_string(record.index) +
+                      ", snapshot_index=" + std::to_string(last_included_index);
+          }
+          return false;
+        }
+        suffix.push_back(record);
+        expected_index = SafeAddOne(expected_index);
+      }
+    }
+
     std::vector<LogEntry> compacted;
+    compacted.reserve(1 + suffix.size());
     compacted.push_back(LogEntry{last_included_index, last_included_term,
                                  LogEntryType::kSnapshotMarker,
                                  kLogEntryEncodingVersion, {}});
-
-    if (keep_suffix)
+    for (auto &record : suffix)
     {
-      for (const auto &record : log_)
-      {
-        if (record.index > last_included_index)
-        {
-          compacted.push_back(record);
-        }
-      }
+      compacted.push_back(std::move(record));
     }
 
     log_ = std::move(compacted);
@@ -148,6 +176,7 @@ namespace raftdemo
     {
       last_applied_ = last_snapshot_index_;
     }
+    return true;
   }
 
   void RaftNode::SetAppendEntriesConflictHintLocked(
