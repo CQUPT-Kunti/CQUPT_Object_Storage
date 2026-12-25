@@ -150,8 +150,6 @@ namespace raftdemo
         return;
       }
 
-      RecordElectionStarted();
-
       const auto old_role = role_;
       const auto old_term = current_term_;
       const auto old_voted_for = voted_for_;
@@ -177,7 +175,6 @@ namespace raftdemo
       term = current_term_;
       last_log_index = LastLogIndexLocked();
       last_log_term = LastLogTermLocked();
-      peers.clear();
       peers.reserve(runtime_membership.voter_entries.size());
       for (const auto &entry : runtime_membership.voter_entries)
       {
@@ -252,14 +249,9 @@ namespace raftdemo
 
   void RaftNode::OnElectionWon(std::uint64_t term)
   {
-    bool should_send_heartbeat = false;
     {
       std::lock_guard<std::mutex> lk(mu_);
-      if (!running_.load())
-      {
-        return;
-      }
-      if (role_ != Role::kCandidate || current_term_ != term)
+      if (!running_.load() || role_ != Role::kCandidate || current_term_ != term)
       {
         return;
       }
@@ -275,18 +267,14 @@ namespace raftdemo
       }
 
       BecomeLeaderLocked();
-      should_send_heartbeat = true;
       Log(NodeTag(config_.node_id), "won election, become leader, term=", current_term_);
     }
 
-    if (should_send_heartbeat)
+    if (!ProposeNoOpEntry())
     {
-      if (!ProposeNoOpEntry())
-      {
-        Log(NodeTag(config_.node_id), "leader no-op append/replication did not complete");
-      }
-      SendHeartbeats();
+      Log(NodeTag(config_.node_id), "leader no-op append/replication did not complete");
     }
+    SendHeartbeats();
   }
 
   void RaftNode::SendHeartbeats()
@@ -307,7 +295,6 @@ namespace raftdemo
   {
     const auto old_role = role_;
     const auto old_term = current_term_;
-    const auto old_leader_id = leader_id_;
     bool hard_state_changed = false;
 
     if (new_term > current_term_)
@@ -319,7 +306,6 @@ namespace raftdemo
 
     role_ = Role::kFollower;
     leader_id_ = new_leader;
-    MaybeRecordLeaderChangeLocked(old_leader_id, leader_id_);
     // 失去 Leader 身份时唤醒所有等待多数派的 Propose，让它们尽快返回 kLostLeadership。
     replication_cv_.notify_all();
 
@@ -360,10 +346,8 @@ namespace raftdemo
 
   void RaftNode::BecomeLeaderLocked()
   {
-    const auto old_leader_id = leader_id_;
     role_ = Role::kLeader;
     leader_id_ = config_.node_id;
-    MaybeRecordLeaderChangeLocked(old_leader_id, leader_id_);
 
     CancelElectionTimerLocked();
 

@@ -37,19 +37,13 @@ namespace raftdemo
 
     std::size_t ComputeCommittedVoterQuorumSize(std::size_t voter_count);
     std::vector<PeerConfig> BuildUniqueCommittedVoterPeers(const NodeConfig &config);
-    std::vector<int> BuildCommittedVoterIds(const NodeConfig &config);
-    bool LocalRoleCountsAsCommittedVoter(RuntimeMembershipRole local_role_hint);
     std::vector<int> BuildCommittedVoterIdsForLocalRole(
         const NodeConfig &config,
         RuntimeMembershipRole local_role_hint);
-    std::size_t CountCommittedVoters(const NodeConfig &config);
-    std::size_t ComputeCommittedVoterQuorumSize(const NodeConfig &config);
     std::size_t CountCommittedVotersForLocalRole(
         const NodeConfig &config,
         RuntimeMembershipRole local_role_hint);
-    std::size_t ComputeCommittedVoterQuorumSizeForLocalRole(
-        const NodeConfig &config,
-        RuntimeMembershipRole local_role_hint);
+    std::size_t ComputeCommittedVoterQuorumSize(const NodeConfig &config);
     std::size_t CountReplicatedCommittedVoters(
         const NodeConfig &config,
         const std::unordered_map<int, std::uint64_t> &match_index_by_peer_id,

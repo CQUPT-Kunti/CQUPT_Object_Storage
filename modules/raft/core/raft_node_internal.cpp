@@ -172,28 +172,6 @@ namespace raftdemo
       return peers;
     }
 
-    std::vector<int> BuildCommittedVoterIds(const NodeConfig &config)
-    {
-      std::vector<int> voter_ids;
-      voter_ids.reserve(config.peers.size() + 1);
-      voter_ids.push_back(config.node_id);
-
-      for (const auto &peer : BuildUniqueCommittedVoterPeers(config))
-      {
-        voter_ids.push_back(peer.node_id);
-      }
-
-      std::sort(voter_ids.begin(), voter_ids.end());
-      return voter_ids;
-    }
-
-    bool LocalRoleCountsAsCommittedVoter(
-        const RuntimeMembershipRole local_role_hint)
-    {
-      return local_role_hint != RuntimeMembershipRole::kLearner &&
-             local_role_hint != RuntimeMembershipRole::kNonMember;
-    }
-
     std::vector<int> BuildCommittedVoterIdsForLocalRole(
         const NodeConfig &config,
         const RuntimeMembershipRole local_role_hint)
@@ -201,7 +179,10 @@ namespace raftdemo
       std::vector<int> voter_ids;
       voter_ids.reserve(config.peers.size() + 1);
 
-      if (LocalRoleCountsAsCommittedVoter(local_role_hint))
+      const bool local_counts =
+          local_role_hint != RuntimeMembershipRole::kLearner &&
+          local_role_hint != RuntimeMembershipRole::kNonMember;
+      if (local_counts)
       {
         voter_ids.push_back(config.node_id);
       }
@@ -217,16 +198,6 @@ namespace raftdemo
       return voter_ids;
     }
 
-    std::size_t CountCommittedVoters(const NodeConfig &config)
-    {
-      return BuildCommittedVoterIds(config).size();
-    }
-
-    std::size_t ComputeCommittedVoterQuorumSize(const NodeConfig &config)
-    {
-      return ComputeCommittedVoterQuorumSize(CountCommittedVoters(config));
-    }
-
     std::size_t CountCommittedVotersForLocalRole(
         const NodeConfig &config,
         const RuntimeMembershipRole local_role_hint)
@@ -234,12 +205,10 @@ namespace raftdemo
       return BuildCommittedVoterIdsForLocalRole(config, local_role_hint).size();
     }
 
-    std::size_t ComputeCommittedVoterQuorumSizeForLocalRole(
-        const NodeConfig &config,
-        const RuntimeMembershipRole local_role_hint)
+    std::size_t ComputeCommittedVoterQuorumSize(const NodeConfig &config)
     {
       return ComputeCommittedVoterQuorumSize(
-          CountCommittedVotersForLocalRole(config, local_role_hint));
+          CountCommittedVotersForLocalRole(config, RuntimeMembershipRole::kVoter));
     }
 
     std::size_t CountReplicatedCommittedVoters(

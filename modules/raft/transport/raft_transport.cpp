@@ -67,7 +67,6 @@ namespace raftdemo
       return std::nullopt;
     }
 
-    const auto start = std::chrono::steady_clock::now();
     grpc::ClientContext context;
     context.set_deadline(std::chrono::system_clock::now() + config_.rpc_deadline);
 
@@ -77,18 +76,7 @@ namespace raftdemo
       std::lock_guard<std::mutex> lk(it->second->mu);
       status = it->second->stub->RequestVote(&context, request, &response);
     }
-
-    if (!status.ok())
-    {
-      RecordRpcLatency(RpcKind::kRequestVote, false,
-                       std::chrono::duration_cast<std::chrono::microseconds>(
-                           std::chrono::steady_clock::now() - start));
-      return std::nullopt;
-    }
-    RecordRpcLatency(RpcKind::kRequestVote, true,
-                     std::chrono::duration_cast<std::chrono::microseconds>(
-                         std::chrono::steady_clock::now() - start));
-    return response;
+    return status.ok() ? std::optional<raft::VoteResponse>(response) : std::nullopt;
   }
 
   std::optional<raft::AppendEntriesResponse> RaftNode::AppendEntriesRpc(
@@ -100,7 +88,6 @@ namespace raftdemo
       return std::nullopt;
     }
 
-    const auto start = std::chrono::steady_clock::now();
     grpc::ClientContext context;
     context.set_deadline(std::chrono::system_clock::now() + config_.rpc_deadline);
 
@@ -110,18 +97,7 @@ namespace raftdemo
       std::lock_guard<std::mutex> lk(it->second->mu);
       status = it->second->stub->AppendEntries(&context, request, &response);
     }
-
-    if (!status.ok())
-    {
-      RecordRpcLatency(RpcKind::kAppendEntries, false,
-                       std::chrono::duration_cast<std::chrono::microseconds>(
-                           std::chrono::steady_clock::now() - start));
-      return std::nullopt;
-    }
-    RecordRpcLatency(RpcKind::kAppendEntries, true,
-                     std::chrono::duration_cast<std::chrono::microseconds>(
-                         std::chrono::steady_clock::now() - start));
-    return response;
+    return status.ok() ? std::optional<raft::AppendEntriesResponse>(response) : std::nullopt;
   }
 
   std::optional<raft::InstallSnapshotResponse> RaftNode::InstallSnapshotRpc(
@@ -133,7 +109,6 @@ namespace raftdemo
       return std::nullopt;
     }
 
-    const auto start = std::chrono::steady_clock::now();
     grpc::ClientContext context;
     context.set_deadline(std::chrono::system_clock::now() + config_.rpc_deadline * 20);
 
@@ -143,18 +118,7 @@ namespace raftdemo
       std::lock_guard<std::mutex> lk(it->second->mu);
       status = it->second->stub->InstallSnapshot(&context, request, &response);
     }
-
-    if (!status.ok())
-    {
-      RecordRpcLatency(RpcKind::kInstallSnapshot, false,
-                       std::chrono::duration_cast<std::chrono::microseconds>(
-                           std::chrono::steady_clock::now() - start));
-      return std::nullopt;
-    }
-    RecordRpcLatency(RpcKind::kInstallSnapshot, true,
-                     std::chrono::duration_cast<std::chrono::microseconds>(
-                         std::chrono::steady_clock::now() - start));
-    return response;
+    return status.ok() ? std::optional<raft::InstallSnapshotResponse>(response) : std::nullopt;
   }
 
   std::string RaftNode::AddressForNodeLocked(int node_id) const

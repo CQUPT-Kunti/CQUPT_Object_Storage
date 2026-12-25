@@ -48,8 +48,7 @@ namespace raftdemo
       : config_(std::move(config)),
         snapshot_config_(std::move(snapshot_config)),
         rng_(std::random_device{}()),
-        state_machine_(std::move(state_machine)),
-        rpc_metrics_(BuildRpcMetricStateTemplate())
+        state_machine_(std::move(state_machine))
   {
     if (config_.data_dir.empty())
     {
@@ -101,11 +100,6 @@ namespace raftdemo
       commit_index_ = hard_state.commit_index;
       last_applied_ = 0;
       log_ = std::move(loaded_log);
-      if (log_.empty())
-      {
-        log_.push_back(LogEntry{0, 0, LogEntryType::kNoOp,
-                                kLogEntryEncodingVersion, {}});
-      }
 
       const std::uint64_t loaded_last_log_index = LastLogIndexLocked();
       if (commit_index_ > loaded_last_log_index && loaded_last_log_index > 0)
@@ -125,7 +119,8 @@ namespace raftdemo
           ", torn_tail_truncated=", recovery_report.torn_tail_truncated,
           ", index_rebuilt=", recovery_report.index_rebuilt);
     }
-    else
+
+    if (log_.empty())
     {
       log_.push_back(LogEntry{0, 0, LogEntryType::kNoOp,
                               kLogEntryEncodingVersion, {}});
@@ -191,13 +186,11 @@ namespace raftdemo
       ResetSnapshotTimerLocked();
     }
 
-    const RuntimeMembershipRole local_role_hint =
-        local_runtime_membership_role_hint_;
+    const std::size_t committed_voter_count =
+        CountCommittedVotersForLocalRole(config_, local_runtime_membership_role_hint_);
     Log(NodeTag(config_.node_id), "started at ", config_.address, ", peers=", config_.peers.size(),
-        ", committed_voter_count=",
-        CountCommittedVotersForLocalRole(config_, local_role_hint),
-        ", quorum=",
-        ComputeCommittedVoterQuorumSizeForLocalRole(config_, local_role_hint),
+        ", committed_voter_count=", committed_voter_count,
+        ", quorum=", ComputeCommittedVoterQuorumSize(committed_voter_count),
         ", data_dir=", config_.data_dir, ", snapshot_dir=", snapshot_config_.snapshot_dir);
   }
 
@@ -368,32 +361,6 @@ namespace raftdemo
     return snapshot;
   }
 
-  NodeMetricsSnapshot RaftNode::GetMetricsSnapshot() const
-  {
-    std::lock_guard<std::mutex> lk(metrics_mu_);
-
-    NodeMetricsSnapshot snapshot;
-    snapshot.propose_success_count = propose_success_count_;
-    snapshot.propose_failure_count = propose_failure_count_;
-    snapshot.election_count = election_count_;
-    snapshot.leader_change_count = leader_change_count_;
-    snapshot.snapshot_success_count = snapshot_success_count_;
-    snapshot.snapshot_failure_count = snapshot_failure_count_;
-    snapshot.storage_persist_failure_count = storage_persist_failure_count_;
-    snapshot.rpc_metrics.reserve(rpc_metrics_.size());
-    for (const auto &metric : rpc_metrics_)
-    {
-      snapshot.rpc_metrics.push_back(RpcMetricsSnapshot{
-          metric.name,
-          metric.success_count,
-          metric.failure_count,
-          metric.total_latency_us,
-          metric.max_latency_us,
-      });
-    }
-    return snapshot;
-  }
-
   std::string RaftNode::Describe() const
   {
     const NodeStatusSnapshot status = GetStatusSnapshot();
@@ -463,114 +430,23 @@ namespace raftdemo
     return "Unknown";
   }
 
-  const char *RaftNode::RpcKindName(RpcKind kind)
+  namespace
   {
-    switch (kind)
+    bool FailPersist(std::string *reason, const std::string &message)
     {
-    case RpcKind::kRequestVote:
-      return "request_vote";
-    case RpcKind::kAppendEntries:
-      return "append_entries";
-    case RpcKind::kInstallSnapshot:
-      return "install_snapshot";
+      if (reason != nullptr)
+      {
+        *reason = message;
+      }
+      return false;
     }
-    return "unknown";
-  }
-
-  std::vector<RaftNode::RpcMetricState> RaftNode::BuildRpcMetricStateTemplate()
-  {
-    std::vector<RpcMetricState> metrics;
-    metrics.reserve(3);
-    for (const RpcKind kind : {
-             RpcKind::kRequestVote,
-             RpcKind::kAppendEntries,
-             RpcKind::kInstallSnapshot,
-         })
-    {
-      metrics.push_back(RpcMetricState{RpcKindName(kind), 0, 0, 0, 0});
-    }
-    return metrics;
-  }
-
-  RaftNode::RpcMetricState &RaftNode::RpcMetricLocked(RpcKind kind)
-  {
-    return rpc_metrics_.at(static_cast<std::size_t>(kind));
-  }
-
-  void RaftNode::MaybeRecordLeaderChangeLocked(int old_leader_id, int new_leader_id)
-  {
-    if (old_leader_id == new_leader_id || new_leader_id < 0)
-    {
-      return;
-    }
-    std::lock_guard<std::mutex> lk(metrics_mu_);
-    ++leader_change_count_;
-  }
-
-  void RaftNode::RecordProposeResult(bool success)
-  {
-    std::lock_guard<std::mutex> lk(metrics_mu_);
-    if (success)
-    {
-      ++propose_success_count_;
-    }
-    else
-    {
-      ++propose_failure_count_;
-    }
-  }
-
-  void RaftNode::RecordElectionStarted()
-  {
-    std::lock_guard<std::mutex> lk(metrics_mu_);
-    ++election_count_;
-  }
-
-  void RaftNode::RecordRpcLatency(RpcKind kind, bool success, std::chrono::microseconds latency)
-  {
-    std::lock_guard<std::mutex> lk(metrics_mu_);
-    auto &metric = RpcMetricLocked(kind);
-    if (success)
-    {
-      ++metric.success_count;
-    }
-    else
-    {
-      ++metric.failure_count;
-    }
-    const auto latency_us = static_cast<std::uint64_t>(std::max<std::int64_t>(0, latency.count()));
-    metric.total_latency_us += latency_us;
-    metric.max_latency_us = std::max(metric.max_latency_us, latency_us);
-  }
-
-  void RaftNode::RecordSnapshotOutcome(bool success)
-  {
-    std::lock_guard<std::mutex> lk(metrics_mu_);
-    if (success)
-    {
-      ++snapshot_success_count_;
-    }
-    else
-    {
-      ++snapshot_failure_count_;
-    }
-  }
-
-  void RaftNode::RecordStoragePersistFailure()
-  {
-    std::lock_guard<std::mutex> lk(metrics_mu_);
-    ++storage_persist_failure_count_;
-  }
+  } // namespace
 
   bool RaftNode::PersistHardStateLocked(std::string *reason)
   {
     if (!storage_)
     {
-      if (reason != nullptr)
-      {
-        *reason = "storage is null";
-      }
-      return false;
+      return FailPersist(reason, "storage is null");
     }
 
     RaftHardState hard_state;
@@ -580,12 +456,7 @@ namespace raftdemo
     RaftStorageError error;
     if (!storage_->SaveHardState(hard_state, &error))
     {
-      if (reason != nullptr)
-      {
-        *reason = FormatRaftStorageError(error);
-      }
-      RecordStoragePersistFailure();
-      return false;
+      return FailPersist(reason, FormatRaftStorageError(error));
     }
     return true;
   }
@@ -599,31 +470,14 @@ namespace raftdemo
     }
     if (!storage_)
     {
-      if (reason != nullptr)
-      {
-        *reason = "storage is null";
-      }
-      return false;
+      return FailPersist(reason, "storage is null");
     }
 
     RaftStorageError error;
-    if (!storage_->Append(entries, &error))
+    if (!storage_->Append(entries, &error) ||
+        !storage_->SyncThrough(entries.back().index, &error))
     {
-      if (reason != nullptr)
-      {
-        *reason = FormatRaftStorageError(error);
-      }
-      RecordStoragePersistFailure();
-      return false;
-    }
-    if (!storage_->SyncThrough(entries.back().index, &error))
-    {
-      if (reason != nullptr)
-      {
-        *reason = FormatRaftStorageError(error);
-      }
-      RecordStoragePersistFailure();
-      return false;
+      return FailPersist(reason, FormatRaftStorageError(error));
     }
     return true;
   }
@@ -633,21 +487,12 @@ namespace raftdemo
   {
     if (!storage_)
     {
-      if (reason != nullptr)
-      {
-        *reason = "storage is null";
-      }
-      return false;
+      return FailPersist(reason, "storage is null");
     }
     RaftStorageError error;
     if (!storage_->TruncateSuffix(first_invalid_index, &error))
     {
-      if (reason != nullptr)
-      {
-        *reason = FormatRaftStorageError(error);
-      }
-      RecordStoragePersistFailure();
-      return false;
+      return FailPersist(reason, FormatRaftStorageError(error));
     }
     return true;
   }
@@ -657,20 +502,11 @@ namespace raftdemo
   {
     if (!storage_)
     {
-      if (reason != nullptr)
-      {
-        *reason = "storage is null";
-      }
-      return false;
+      return FailPersist(reason, "storage is null");
     }
     if (snapshot_index == 0)
     {
-      if (reason != nullptr)
-      {
-        *reason = "kCompactUnsafe: snapshot_index must be greater than 0";
-      }
-      RecordStoragePersistFailure();
-      return false;
+      return FailPersist(reason, "kCompactUnsafe: snapshot_index must be greater than 0");
     }
 
     RaftStorageError error;
@@ -682,22 +518,12 @@ namespace raftdemo
     {
       if (!storage_->TruncateSuffix(SafeAddOne(snapshot_index), &error))
       {
-        if (reason != nullptr)
-        {
-          *reason = FormatRaftStorageError(error);
-        }
-        RecordStoragePersistFailure();
-        return false;
+        return FailPersist(reason, FormatRaftStorageError(error));
       }
     }
     if (!storage_->CompactPrefix(snapshot_index, &error))
     {
-      if (reason != nullptr)
-      {
-        *reason = FormatRaftStorageError(error);
-      }
-      RecordStoragePersistFailure();
-      return false;
+      return FailPersist(reason, FormatRaftStorageError(error));
     }
     return PersistHardStateLocked(reason);
   }

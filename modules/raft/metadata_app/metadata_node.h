@@ -36,8 +36,6 @@ namespace raftdemo
     ProposeResult ProposeMetadata(const std::string &metadata_command_data);
     MetadataStateMachine *GetMetadataStateMachineV2();
     const MetadataStateMachine *GetMetadataStateMachineV2() const;
-    StrongConsistencyMetadataStateMachine *GetMetadataStateMachine();
-    const StrongConsistencyMetadataStateMachine *GetMetadataStateMachine() const;
 
   protected:
     void RegisterApplicationServices(grpc::ServerBuilder &builder) override;

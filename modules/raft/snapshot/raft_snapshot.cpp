@@ -596,7 +596,6 @@ namespace raftdemo
 
       if (!save_result.Ok())
       {
-        RecordSnapshotOutcome(false);
         Log(NodeTag(config_.node_id), "save state machine snapshot failed: ", save_result.message);
       }
       else
@@ -630,11 +629,9 @@ namespace raftdemo
 
           Log(NodeTag(config_.node_id), "snapshot saved: ", meta.snapshot_path,
               ", index=", snapshot_index, ", term=", snapshot_term);
-          RecordSnapshotOutcome(true);
         }
         else
         {
-          RecordSnapshotOutcome(false);
           Log(NodeTag(config_.node_id), "persist snapshot file failed: ", error);
         }
       }

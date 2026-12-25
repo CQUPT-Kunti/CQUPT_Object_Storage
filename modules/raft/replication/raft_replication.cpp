@@ -99,6 +99,24 @@ namespace raftdemo
 
   void RaftNode::RunReplicationWorker(PeerConfig peer, std::uint64_t leader_term)
   {
+    auto still_leader_locked = [this, leader_term]()
+    {
+      return running_.load() && role_ == Role::kLeader && current_term_ == leader_term;
+    };
+    auto apply_if_needed = [this](bool should_apply)
+    {
+      if (!should_apply)
+      {
+        return;
+      }
+      ApplyResult result = ApplyCommittedEntries();
+      if (!result.Ok)
+      {
+        Log(NodeTag(config_.node_id),
+            "apply committed entries failed after replication, reason=", result.message);
+      }
+    };
+
     while (true)
     {
       Replicator *replicator = nullptr;
@@ -110,7 +128,7 @@ namespace raftdemo
         {
           return;
         }
-        if (!running_.load() || role_ != Role::kLeader || current_term_ != leader_term)
+        if (!still_leader_locked())
         {
           break;
         }
@@ -126,22 +144,13 @@ namespace raftdemo
       bool should_apply = false;
       const bool matched =
           replicator->ReplicateOnce(leader_term, target_index, &should_apply);
-      if (should_apply)
-      {
-        ApplyResult result = ApplyCommittedEntries();
-        if (!result.Ok)
-        {
-          Log(NodeTag(config_.node_id),
-              "apply committed entries failed after replication worker, reason=",
-              result.message);
-        }
-      }
+      apply_if_needed(should_apply);
 
       if (!matched)
       {
         {
           std::lock_guard<std::mutex> lk(mu_);
-          if (!running_.load() || role_ != Role::kLeader || current_term_ != leader_term)
+          if (!still_leader_locked())
           {
             break;
           }
@@ -154,7 +163,7 @@ namespace raftdemo
       bool send_heartbeat = false;
       {
         std::lock_guard<std::mutex> lk(mu_);
-        if (!running_.load() || role_ != Role::kLeader || current_term_ != leader_term)
+        if (!still_leader_locked())
         {
           break;
         }
@@ -181,16 +190,7 @@ namespace raftdemo
       // 追平后的心跳/探测：发送一次空 AppendEntries（或携带追上后的日志）。
       bool heartbeat_should_apply = false;
       replicator->ReplicateOnce(leader_term, 0, &heartbeat_should_apply);
-      if (heartbeat_should_apply)
-      {
-        ApplyResult result = ApplyCommittedEntries();
-        if (!result.Ok)
-        {
-          Log(NodeTag(config_.node_id),
-              "apply committed entries failed after heartbeat replication, reason=",
-              result.message);
-        }
-      }
+      apply_if_needed(heartbeat_should_apply);
     }
 
     {
@@ -503,16 +503,9 @@ namespace raftdemo
       return ReplicationOutcome::kReplicated;
     }
 
-    // 为所有 Peer 分别启动独立复制 worker；Propose 只等待多数派匹配，不串行执行 RPC。
-    KickReplicationLocked(term, false);
-
-    while (std::chrono::steady_clock::now() < deadline)
+    auto check_done = [&]() -> std::optional<ReplicationOutcome>
     {
-      if (!running_.load())
-      {
-        return ReplicationOutcome::kLostLeadership;
-      }
-      if (role_ != Role::kLeader || current_term_ != term)
+      if (!running_.load() || role_ != Role::kLeader || current_term_ != term)
       {
         return ReplicationOutcome::kLostLeadership;
       }
@@ -525,25 +518,24 @@ namespace raftdemo
       {
         return ReplicationOutcome::kReplicated;
       }
+      return std::nullopt;
+    };
 
+    // 为所有 Peer 分别启动独立复制 worker；Propose 只等待多数派匹配，不串行执行 RPC。
+    KickReplicationLocked(term, false);
+
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+      if (const auto outcome = check_done(); outcome.has_value())
+      {
+        return *outcome;
+      }
       // 幂等唤醒：正常情况下 worker 已在运行，这里只合并目标；若 worker 已退出则补发。
       KickReplicationLocked(term, false);
       replication_cv_.wait_until(lk, deadline);
     }
 
-    if (!running_.load())
-    {
-      return ReplicationOutcome::kLostLeadership;
-    }
-    if (role_ != Role::kLeader || current_term_ != term)
-    {
-      return ReplicationOutcome::kLostLeadership;
-    }
-    if (CountReplicatedCommittedVoters(config_, match_index_, log_index) >= majority)
-    {
-      return ReplicationOutcome::kReplicated;
-    }
-    return ReplicationOutcome::kTimeout;
+    return check_done().value_or(ReplicationOutcome::kTimeout);
   }
 
   void RaftNode::AdvanceCommitIndexUnlocked()

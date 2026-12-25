@@ -55,23 +55,11 @@ namespace raftdemo
 
         apply_index = last_applied_ + 1;
 
-        if (!HasLogAtIndexLocked(apply_index))
-        {
-          std::ostringstream oss;
-          oss << "apply index out of range, apply_index=" << apply_index
-              << ", commit_index=" << commit_index_
-              << ", last_applied=" << last_applied_
-              << ", last_snapshot_index=" << last_snapshot_index_
-              << ", first_log_index=" << FirstLogIndexLocked()
-              << ", last_log_index=" << LastLogIndexLocked();
-          return {false, oss.str()};
-        }
-
         const LogEntry *record = LogAtIndexLocked(apply_index);
         if (record == nullptr)
         {
           std::ostringstream oss;
-          oss << "apply log record is missing, apply_index=" << apply_index
+          oss << "apply index out of range, apply_index=" << apply_index
               << ", commit_index=" << commit_index_
               << ", last_applied=" << last_applied_
               << ", last_snapshot_index=" << last_snapshot_index_

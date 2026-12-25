@@ -49,27 +49,6 @@ namespace raftdemo
     std::uint64_t next_index{0};
   };
 
-  struct RpcMetricsSnapshot
-  {
-    std::string name;
-    std::uint64_t success_count{0};
-    std::uint64_t failure_count{0};
-    std::uint64_t total_latency_us{0};
-    std::uint64_t max_latency_us{0};
-  };
-
-  struct NodeMetricsSnapshot
-  {
-    std::uint64_t propose_success_count{0};
-    std::uint64_t propose_failure_count{0};
-    std::uint64_t election_count{0};
-    std::uint64_t leader_change_count{0};
-    std::uint64_t snapshot_success_count{0};
-    std::uint64_t snapshot_failure_count{0};
-    std::uint64_t storage_persist_failure_count{0};
-    std::vector<RpcMetricsSnapshot> rpc_metrics;
-  };
-
   struct NodeStatusSnapshot
   {
     int node_id{0};
@@ -85,14 +64,6 @@ namespace raftdemo
     std::vector<PeerReplicationStatus> peers;
   };
 
-  enum class CommittedMembershipRole
-  {
-    kUnknown,
-    kVoter,
-    kLearner,
-    kNonMember,
-  };
-
   enum class RuntimeMembershipRole
   {
     kUnknown,
@@ -100,6 +71,9 @@ namespace raftdemo
     kLearner,
     kNonMember,
   };
+
+  // 已提交 membership 诊断与运行时观测复用同一角色枚举。
+  using CommittedMembershipRole = RuntimeMembershipRole;
 
   struct RuntimeMembershipEntry
   {
@@ -219,7 +193,6 @@ namespace raftdemo
     // 注册快照数据格式校验器；由应用装配层提供具体业务格式校验，Core 默认不做格式假设。
     void SetSnapshotFormatValidator(SnapshotFormatValidator validator);
     NodeStatusSnapshot GetStatusSnapshot() const;
-    NodeMetricsSnapshot GetMetricsSnapshot() const;
     // 运行时 membership 诊断接口：显式区分 committed voters 与 runtime learners。
     // 当前阶段它不会改变 quorum/election/commit，只暴露运行时边界供后续
     // learner catch-up / promote 安全实现复用。
@@ -261,22 +234,6 @@ namespace raftdemo
       std::shared_ptr<grpc::Channel> channel;
       std::unique_ptr<raft::RaftService::Stub> stub;
       std::mutex mu;
-    };
-
-    enum class RpcKind : std::uint8_t
-    {
-      kRequestVote,
-      kAppendEntries,
-      kInstallSnapshot,
-    };
-
-    struct RpcMetricState
-    {
-      std::string name;
-      std::uint64_t success_count{0};
-      std::uint64_t failure_count{0};
-      std::uint64_t total_latency_us{0};
-      std::uint64_t max_latency_us{0};
     };
 
     struct PendingAddLearnerProposal
@@ -409,15 +366,6 @@ namespace raftdemo
         const PendingAddLearnerProposal &proposal);
     void ResetPendingLearnerReplicationStateLocked(std::int32_t learner_raft_id);
     void ResetAllPendingLearnerReplicationStateLocked();
-    void MaybeRecordLeaderChangeLocked(int old_leader_id, int new_leader_id);
-    void RecordProposeResult(bool success);
-    void RecordElectionStarted();
-    void RecordRpcLatency(RpcKind kind, bool success, std::chrono::microseconds latency);
-    void RecordSnapshotOutcome(bool success);
-    void RecordStoragePersistFailure();
-    static const char *RpcKindName(RpcKind kind);
-    static std::vector<RpcMetricState> BuildRpcMetricStateTemplate();
-    RpcMetricState &RpcMetricLocked(RpcKind kind);
     RuntimeMembershipSummary BuildRuntimeMembershipSummaryLocked() const;
     void ValidateNodeIdentity();
 
@@ -485,16 +433,6 @@ namespace raftdemo
     std::uint64_t pending_snapshot_term_{0};
     RuntimeMembershipRole local_runtime_membership_role_hint_{
         RuntimeMembershipRole::kUnknown};
-
-    mutable std::mutex metrics_mu_;
-    std::uint64_t propose_success_count_{0};
-    std::uint64_t propose_failure_count_{0};
-    std::uint64_t election_count_{0};
-    std::uint64_t leader_change_count_{0};
-    std::uint64_t snapshot_success_count_{0};
-    std::uint64_t snapshot_failure_count_{0};
-    std::uint64_t storage_persist_failure_count_{0};
-    std::vector<RpcMetricState> rpc_metrics_;
   };
 
 } // namespace raftdemo

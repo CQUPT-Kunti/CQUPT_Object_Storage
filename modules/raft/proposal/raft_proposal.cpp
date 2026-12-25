@@ -44,7 +44,6 @@ namespace raftdemo
         result.leader_id = leader_id_;
         result.term = current_term_;
         result.message = "node is stopping";
-        RecordProposeResult(false);
         return result;
       }
 
@@ -54,7 +53,6 @@ namespace raftdemo
         result.leader_id = leader_id_;
         result.term = current_term_;
         result.message = "node is not the leader";
-        RecordProposeResult(false);
         return result;
       }
 
@@ -64,7 +62,6 @@ namespace raftdemo
         result.leader_id = config_.node_id;
         result.term = current_term_;
         result.message = reason;
-        RecordProposeResult(false);
         return result;
       }
 
@@ -77,7 +74,6 @@ namespace raftdemo
         result.leader_id = config_.node_id;
         result.term = current_term_;
         result.message = "failed to append and persist local log entry";
-        RecordProposeResult(false);
         return result;
       }
 
@@ -109,7 +105,6 @@ namespace raftdemo
         result.status = ProposeStatus::kReplicationFailed;
         result.message = "failed to replicate log entry to majority";
       }
-      RecordProposeResult(false);
       return result;
     }
 
@@ -124,7 +119,6 @@ namespace raftdemo
     {
       result.status = ProposeStatus::kApplyFailed;
       result.message = apply_result.message;
-      RecordProposeResult(false);
       return result;
     }
 
@@ -134,14 +128,12 @@ namespace raftdemo
       {
         result.status = ProposeStatus::kApplyFailed;
         result.message = "log committed but not applied";
-        RecordProposeResult(false);
         return result;
       }
     }
 
     result.status = ProposeStatus::kOk;
     result.message = apply_result.message;
-    RecordProposeResult(true);
     return result;
   }
 

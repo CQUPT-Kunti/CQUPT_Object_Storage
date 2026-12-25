@@ -97,16 +97,6 @@ namespace raftdemo
     return dynamic_cast<const MetadataStateMachine *>(GetStateMachine());
   }
 
-  StrongConsistencyMetadataStateMachine *MetadataNode::GetMetadataStateMachine()
-  {
-    return dynamic_cast<StrongConsistencyMetadataStateMachine *>(GetStateMachine());
-  }
-
-  const StrongConsistencyMetadataStateMachine *MetadataNode::GetMetadataStateMachine() const
-  {
-    return dynamic_cast<const StrongConsistencyMetadataStateMachine *>(GetStateMachine());
-  }
-
   ProposeResult MetadataNode::ProposeMetadata(const std::string &metadata_command_data)
   {
     ProposeResult result;
