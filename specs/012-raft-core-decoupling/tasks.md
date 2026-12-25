@@ -48,8 +48,8 @@ description: "Raft Core 10 阶段重构的有序实施任务"
 
 ## 阶段 4：复制并发、Commit 与 Apply
 
-- [ ] T012 每 Follower 独立复制状态机、不同 Follower 并行复制、每 Peer 有界在途窗口。依赖：T008。完成：慢 Follower 不阻塞其他 Follower。需求：FR-007、SC-11。
-- [ ] T013 防护旧 Term / 乱序 / 重复响应：`next_index/match_index` 不回退、不跨缺口推进；仅当前任期条目按 Raft 规则推进 commit；同组严格按 Index 有序 Apply；心跳与选举独立调度。依赖：T012。完成：注入乱序/旧 Term 后 commit 与 apply 正确、Apply 严格递增无空洞。需求：FR-007、FR-008、SC-11。
+- [x] T012 每 Follower 独立复制状态机、不同 Follower 并行复制、每 Peer 有界在途窗口。依赖：T008。完成：慢 Follower 不阻塞其他 Follower。需求：FR-007、SC-11。
+- [x] T013 防护旧 Term / 乱序 / 重复响应：`next_index/match_index` 不回退、不跨缺口推进；仅当前任期条目按 Raft 规则推进 commit；同组严格按 Index 有序 Apply；心跳与选举独立调度。依赖：T012。完成：注入乱序/旧 Term 后 commit 与 apply 正确、Apply 严格递增无空洞。需求：FR-007、FR-008、SC-11。
 
 ---
 

@@ -291,59 +291,15 @@ namespace raftdemo
 
   void RaftNode::SendHeartbeats()
   {
-    std::vector<PeerConfig> peers;
-    std::uint64_t term = 0;
-
+    // 心跳只负责唤醒各 Peer 的独立复制 worker（提交任务到复制线程池，不在
+    // TimerScheduler/rpc_pool_ 上执行阻塞 RPC）。这样大日志复制与慢 Peer 不会
+    // 阻塞心跳定时器和选举 RPC 调度。
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!running_.load() || role_ != Role::kLeader)
     {
-      std::lock_guard<std::mutex> lk(mu_);
-      if (!running_.load() || role_ != Role::kLeader)
-      {
-        return;
-      }
-      peers = BuildUniqueCommittedVoterPeers(config_);
-      const auto learner_peers = LearnerReplicationPeersLocked();
-      peers.insert(peers.end(), learner_peers.begin(), learner_peers.end());
-      term = current_term_;
-
-      for (const auto &peer : peers)
-      {
-        GetOrCreateReplicatorLocked(peer);
-      }
-    }
-
-    auto weak = weak_from_this();
-    for (const auto &peer : peers)
-    {
-      rpc_pool_.Submit([weak, peer, term]
-                       {
-    auto self = weak.lock();
-    if (!self || !self->running_.load()) {
       return;
     }
-
-    Replicator* replicator = nullptr;
-    {
-      std::lock_guard<std::mutex> lk(self->mu_);
-      if (!self->running_.load() || self->role_ != Role::kLeader || self->current_term_ != term) {
-        return;
-      }
-      replicator = self->GetOrCreateReplicatorLocked(peer);
-    }
-
-    bool should_apply = false;
-    if (replicator != nullptr) {
-      replicator->ReplicateOnce(term, 0, &should_apply);
-    }
-
-    if (should_apply) {
-      ApplyResult result = self->ApplyCommittedEntries();
-      if (!result.Ok) {
-        Log(NodeTag(self->config_.node_id),
-            "apply committed entries failed after heartbeat replication, reason=",
-            result.message);
-      }
-    } });
-    }
+    KickReplicationLocked(current_term_, true);
   }
 
   bool RaftNode::BecomeFollowerLocked(std::uint64_t new_term, int new_leader,
@@ -364,6 +320,8 @@ namespace raftdemo
     role_ = Role::kFollower;
     leader_id_ = new_leader;
     MaybeRecordLeaderChangeLocked(old_leader_id, leader_id_);
+    // 失去 Leader 身份时唤醒所有等待多数派的 Propose，让它们尽快返回 kLostLeadership。
+    replication_cv_.notify_all();
 
     if (heartbeat_timer_id_)
     {

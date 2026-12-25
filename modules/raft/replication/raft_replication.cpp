@@ -53,6 +53,156 @@ namespace raftdemo
     return raw;
   }
 
+  void RaftNode::KickReplicationLocked(std::uint64_t leader_term, bool send_heartbeat)
+  {
+    if (!running_.load() || role_ != Role::kLeader || current_term_ != leader_term ||
+        replication_pool_ == nullptr)
+    {
+      return;
+    }
+
+    std::vector<PeerConfig> peers = BuildUniqueCommittedVoterPeers(config_);
+    const auto learner_peers = LearnerReplicationPeersLocked();
+    for (const auto &learner_peer : learner_peers)
+    {
+      if (std::none_of(peers.begin(), peers.end(),
+                       [&learner_peer](const PeerConfig &peer)
+                       { return peer.node_id == learner_peer.node_id; }))
+      {
+        peers.push_back(learner_peer);
+      }
+    }
+
+    for (const auto &peer : peers)
+    {
+      auto &state = replication_workers_[peer.node_id];
+      if (state.term == leader_term)
+      {
+        if (send_heartbeat)
+        {
+          state.heartbeat_requested = true;
+        }
+        continue;
+      }
+
+      state.term = leader_term;
+      state.heartbeat_requested = send_heartbeat;
+      GetOrCreateReplicatorLocked(peer);
+      auto weak = weak_from_this();
+      replication_pool_->Submit([weak, peer, leader_term]
+                                {
+        if (auto self = weak.lock()) {
+          self->RunReplicationWorker(peer, leader_term);
+        } });
+    }
+  }
+
+  void RaftNode::RunReplicationWorker(PeerConfig peer, std::uint64_t leader_term)
+  {
+    while (true)
+    {
+      Replicator *replicator = nullptr;
+      std::uint64_t target_index = 0;
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        const auto it = replication_workers_.find(peer.node_id);
+        if (it == replication_workers_.end() || it->second.term != leader_term)
+        {
+          return;
+        }
+        if (!running_.load() || role_ != Role::kLeader || current_term_ != leader_term)
+        {
+          break;
+        }
+        replicator = GetOrCreateReplicatorLocked(peer);
+        target_index = LastLogIndexLocked();
+      }
+
+      if (replicator == nullptr)
+      {
+        break;
+      }
+
+      bool should_apply = false;
+      const bool matched =
+          replicator->ReplicateOnce(leader_term, target_index, &should_apply);
+      if (should_apply)
+      {
+        ApplyResult result = ApplyCommittedEntries();
+        if (!result.Ok)
+        {
+          Log(NodeTag(config_.node_id),
+              "apply committed entries failed after replication worker, reason=",
+              result.message);
+        }
+      }
+
+      if (!matched)
+      {
+        {
+          std::lock_guard<std::mutex> lk(mu_);
+          if (!running_.load() || role_ != Role::kLeader || current_term_ != leader_term)
+          {
+            break;
+          }
+        }
+        // 退避/冲突重试只影响该 Peer 自己的复制 worker。
+        std::this_thread::sleep_for(replicator->RetryDelay());
+        continue;
+      }
+
+      bool send_heartbeat = false;
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!running_.load() || role_ != Role::kLeader || current_term_ != leader_term)
+        {
+          break;
+        }
+        auto it = replication_workers_.find(peer.node_id);
+        if (it == replication_workers_.end() || it->second.term != leader_term)
+        {
+          return;
+        }
+        if (LastLogIndexLocked() > target_index)
+        {
+          // 复制期间又追加了新日志：继续追赶，保留待处理的心跳请求。
+          continue;
+        }
+        send_heartbeat = it->second.heartbeat_requested;
+        it->second.heartbeat_requested = false;
+        if (!send_heartbeat)
+        {
+          // 已追平且没有心跳请求：释放该 Peer 的 worker。
+          replication_workers_.erase(it);
+          return;
+        }
+      }
+
+      // 追平后的心跳/探测：发送一次空 AppendEntries（或携带追上后的日志）。
+      bool heartbeat_should_apply = false;
+      replicator->ReplicateOnce(leader_term, 0, &heartbeat_should_apply);
+      if (heartbeat_should_apply)
+      {
+        ApplyResult result = ApplyCommittedEntries();
+        if (!result.Ok)
+        {
+          Log(NodeTag(config_.node_id),
+              "apply committed entries failed after heartbeat replication, reason=",
+              result.message);
+        }
+      }
+    }
+
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      const auto it = replication_workers_.find(peer.node_id);
+      if (it != replication_workers_.end() && it->second.term == leader_term)
+      {
+        replication_workers_.erase(it);
+      }
+    }
+  }
+
   void RaftNode::OnAppendEntries(const raft::AppendEntriesRequest &request,
                                  raft::AppendEntriesResponse *response)
   {
@@ -121,6 +271,33 @@ namespace raftdemo
             ", encoding_version=", req_entry.encoding_version());
         response->set_term(current_term_);
         response->set_success(false);
+        return;
+      }
+    }
+
+    // 校验条目索引连续且紧随 prev_log_index；乱序/带洞请求整批拒绝，绝不部分写入。
+    for (int req_idx = 0; req_idx < request.entries_size(); ++req_idx)
+    {
+      const auto &req_entry = request.entries(req_idx);
+      const std::uint64_t expected_index =
+          SafeAddOne(request.prev_log_index()) + static_cast<std::uint64_t>(req_idx);
+      if (req_entry.index() != expected_index)
+      {
+        response->set_term(current_term_);
+        response->set_success(false);
+        SetAppendEntriesConflictHintLocked(request.prev_log_index(), response);
+        return;
+      }
+
+      // 不允许覆盖已提交日志（<= commit_index_）中的冲突条目。
+      if (req_entry.index() <= commit_index_ &&
+          req_entry.index() > last_snapshot_index_ &&
+          HasLogAtIndexLocked(req_entry.index()) &&
+          LogAtIndexLocked(req_entry.index())->term != req_entry.term())
+      {
+        response->set_term(current_term_);
+        response->set_success(false);
+        SetAppendEntriesConflictHintLocked(request.prev_log_index(), response);
         return;
       }
     }
@@ -308,103 +485,64 @@ namespace raftdemo
       std::uint64_t log_index,
       std::chrono::steady_clock::time_point deadline)
   {
+    std::unique_lock<std::mutex> lk(mu_);
+    if (!running_.load() || role_ != Role::kLeader)
+    {
+      return ReplicationOutcome::kLostLeadership;
+    }
+    if (!HasLogAtIndexLocked(log_index))
+    {
+      return log_index <= last_snapshot_index_ ? ReplicationOutcome::kReplicated
+                                               : ReplicationOutcome::kLogUnavailable;
+    }
+
+    const std::uint64_t term = current_term_;
+    const std::size_t majority = ComputeCommittedVoterQuorumSize(config_);
+    if (majority <= 1)
+    {
+      return ReplicationOutcome::kReplicated;
+    }
+
+    // 为所有 Peer 分别启动独立复制 worker；Propose 只等待多数派匹配，不串行执行 RPC。
+    KickReplicationLocked(term, false);
 
     while (std::chrono::steady_clock::now() < deadline)
     {
-      std::vector<PeerConfig> peers;
-      std::uint64_t term = 0;
+      if (!running_.load())
       {
-        std::lock_guard<std::mutex> lk(mu_);
-        if (!running_.load() || role_ != Role::kLeader)
-        {
-          return ReplicationOutcome::kLostLeadership;
-        }
-        if (!HasLogAtIndexLocked(log_index))
-        {
-          return log_index <= last_snapshot_index_ ? ReplicationOutcome::kReplicated
-                                                   : ReplicationOutcome::kLogUnavailable;
-        }
-        peers = BuildUniqueCommittedVoterPeers(config_);
-        term = current_term_;
-
-        for (const auto &peer : peers)
-        {
-          GetOrCreateReplicatorLocked(peer);
-        }
+        return ReplicationOutcome::kLostLeadership;
       }
-
-      const std::size_t majority = ComputeCommittedVoterQuorumSize(config_);
-      if (majority <= 1)
+      if (role_ != Role::kLeader || current_term_ != term)
+      {
+        return ReplicationOutcome::kLostLeadership;
+      }
+      if (!HasLogAtIndexLocked(log_index))
+      {
+        return log_index <= last_snapshot_index_ ? ReplicationOutcome::kReplicated
+                                                 : ReplicationOutcome::kLogUnavailable;
+      }
+      if (CountReplicatedCommittedVoters(config_, match_index_, log_index) >= majority)
       {
         return ReplicationOutcome::kReplicated;
       }
 
-      {
-        std::lock_guard<std::mutex> lk(mu_);
-        const std::size_t replicated_count =
-            CountReplicatedCommittedVoters(config_, match_index_, log_index);
-        if (replicated_count >= majority)
-        {
-          return ReplicationOutcome::kReplicated;
-        }
-      }
-
-      for (const auto &peer : peers)
-      {
-        Replicator *replicator = nullptr;
-        {
-          std::lock_guard<std::mutex> lk(mu_);
-          if (!running_.load() || role_ != Role::kLeader || current_term_ != term)
-          {
-            return ReplicationOutcome::kLostLeadership;
-          }
-          const auto it = match_index_.find(peer.node_id);
-          if (it != match_index_.end() && it->second >= log_index)
-          {
-            continue;
-          }
-          replicator = GetOrCreateReplicatorLocked(peer);
-        }
-
-        bool should_apply = false;
-        if (replicator != nullptr)
-        {
-          replicator->ReplicateOnce(term, log_index, &should_apply);
-        }
-
-        if (should_apply)
-        {
-          ApplyResult result = ApplyCommittedEntries();
-          if (!result.Ok)
-          {
-            Log(NodeTag(config_.node_id),
-                "apply committed entries failed after replication, reason=",
-                result.message);
-          }
-        }
-
-        {
-          std::lock_guard<std::mutex> lk(mu_);
-          if (!running_.load())
-          {
-            return ReplicationOutcome::kLostLeadership;
-          }
-          if (role_ != Role::kLeader || current_term_ != term)
-          {
-            return ReplicationOutcome::kLostLeadership;
-          }
-          const std::size_t replicated_count =
-              CountReplicatedCommittedVoters(config_, match_index_, log_index);
-          if (replicated_count >= majority)
-          {
-            return ReplicationOutcome::kReplicated;
-          }
-        }
-      }
-
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      // 幂等唤醒：正常情况下 worker 已在运行，这里只合并目标；若 worker 已退出则补发。
+      KickReplicationLocked(term, false);
+      replication_cv_.wait_until(lk, deadline);
     }
 
+    if (!running_.load())
+    {
+      return ReplicationOutcome::kLostLeadership;
+    }
+    if (role_ != Role::kLeader || current_term_ != term)
+    {
+      return ReplicationOutcome::kLostLeadership;
+    }
+    if (CountReplicatedCommittedVoters(config_, match_index_, log_index) >= majority)
+    {
+      return ReplicationOutcome::kReplicated;
+    }
     return ReplicationOutcome::kTimeout;
   }
 
@@ -431,6 +569,7 @@ namespace raftdemo
         continue;
       }
 
+      // 只有当前任期的条目可以直接按多数派推进 commit；旧任期条目只能被间接提交。
       if (TermAtIndexLocked(index) != current_term_)
       {
         continue;
@@ -448,12 +587,17 @@ namespace raftdemo
 
       if (replicated_count >= majority)
       {
+        const std::uint64_t old_commit_index = commit_index_;
         commit_index_ = index;
         std::string persist_error;
         if (!PersistHardStateLocked(&persist_error))
         {
+          // 持久化失败必须回滚内存 commit_index，避免与 HardState 分叉。
+          commit_index_ = old_commit_index;
           Log(NodeTag(config_.node_id), "persist advanced commit index failed: ", persist_error);
+          return;
         }
+        replication_cv_.notify_all();
         return;
       }
     }

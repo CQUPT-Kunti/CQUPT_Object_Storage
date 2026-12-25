@@ -299,6 +299,12 @@ namespace raftdemo
       std::string address;
     };
 
+    struct ReplicationWorkerState
+    {
+      std::uint64_t term{0};
+      bool heartbeat_requested{false};
+    };
+
     friend class Replicator;
     friend class RaftServiceImpl;
     struct SnapshotProgress
@@ -363,6 +369,10 @@ namespace raftdemo
     ReplicationOutcome ReplicateLogEntryToMajority(
         std::uint64_t log_index,
         std::chrono::steady_clock::time_point deadline);
+    // 为每个 Peer 独立启动复制 worker（已有同任期 worker 时只合并心跳请求），
+    // 不同 Peer 的复制相互并行，慢 Peer 不会阻塞其他 Peer 与 Propose 等待。
+    void KickReplicationLocked(std::uint64_t leader_term, bool send_heartbeat);
+    void RunReplicationWorker(PeerConfig peer, std::uint64_t leader_term);
     void AdvanceCommitIndexUnlocked();
     ApplyResult ApplyCommittedEntries();
     // 持久化拆分：HardState 原子保存、日志追加、尾部截断、快照后压缩。
@@ -442,6 +452,11 @@ namespace raftdemo
 
     TimerScheduler scheduler_;
     ThreadPool rpc_pool_{4};
+    // 复制与选举/心跳调度隔离：复制 worker 在独立线程池运行，大日志或慢 Peer 不会占满
+    // rpc_pool_ 从而阻塞 RequestVote / 心跳定时器。
+    std::unique_ptr<ThreadPool> replication_pool_;
+    std::condition_variable replication_cv_;
+    std::unordered_map<int, ReplicationWorkerState> replication_workers_;
     std::optional<TimerScheduler::TaskId> election_timer_id_;
     std::uint64_t election_timer_generation_{0};
     std::optional<TimerScheduler::TaskId> heartbeat_timer_id_;

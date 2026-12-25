@@ -67,6 +67,10 @@ namespace raftdemo
       throw std::invalid_argument("invalid raft limits: " + limits_error);
     }
 
+    // 每个 Peer 至少一个独立复制 worker；额外保留余量，保证慢 Peer 不阻塞其他 Peer。
+    replication_pool_ = std::make_unique<ThreadPool>(
+        std::max<std::size_t>(4U, config_.peers.size() + 2U));
+
     ValidateNodeIdentity();
 
     storage_ = CreateFileRaftStorage(config_.data_dir, config_.limits.wal_segment_bytes);
@@ -172,6 +176,10 @@ namespace raftdemo
     }
 
     rpc_pool_.Start();
+    if (replication_pool_)
+    {
+      replication_pool_->Start();
+    }
     InitClients();
     scheduler_.Start();
     StartSnapshotWorker();
@@ -201,6 +209,9 @@ namespace raftdemo
       return;
     }
 
+    // 唤醒因等待多数派复制而阻塞的 Propose；它们会检查 running_ 后退出。
+    replication_cv_.notify_all();
+
     {
       std::lock_guard<std::mutex> lk(mu_);
       CancelElectionTimerLocked();
@@ -224,9 +235,14 @@ namespace raftdemo
     }
     scheduler_.Stop();
     rpc_pool_.Stop();
+    if (replication_pool_)
+    {
+      replication_pool_->Stop();
+    }
 
     {
       std::lock_guard<std::mutex> lk(mu_);
+      replication_workers_.clear();
       std::string persist_error;
       if (!PersistHardStateLocked(&persist_error))
       {

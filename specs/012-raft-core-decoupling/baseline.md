@@ -182,3 +182,23 @@ Store / StorageNode / 集成对象存储 / View / Cluster 等测试（`store_*`�
 - 新增测试 `tests/test_raft_wal_hardstate.cpp`（仅链接 `raft_core + GTest`，10/10 通过）：二进制载荷 round-trip、0 字节、段 rollover（3 段）、torn tail 截断、帧 CRC 失败 `kCorruptedFrame`、HardState 原子保存/损坏 `kHardStateInconsistent`、commit 超过 WAL 拒绝、索引损坏/缺失重建（诊断）、中间段缺失 `kMissingSegment`、`TruncateSuffix` 重写尾部并重新追加、`CompactPrefix` 未满足快照边界拒绝与满足后压缩（单段边界重写、全部清空后再追加）。
 - 仓库外临时冒烟（已清理）：单节点提议 3 条二进制载荷 → `hard_state.bin + segment_*.wal + wal.index` → 重启从 WAL 重放 3 条一致并可继续提议；快照场景（threshold=2）生成 snapshot@6 后 WAL 前缀压缩清空，重启加载快照恢复到边界 6 且业务记录一致。
 - 编译：`raft_core`、`raft_metadata_app`、`raft_demo`、`metadata_node_app` 通过；未修改旧测试（按约定）。改动未提交。
+
+## 10. 阶段 4（T012–T013）验证记录
+
+- 限制扩展（`modules/raft/common/limits.h`）：新增每 Peer 在途窗口 `max_inflight_entries`（默认 512）与 `max_inflight_bytes`（默认 8 MiB），与 `max_append_entries_count / max_append_entries_bytes` 分开配置并校验；`Replicator::BuildAppendEntriesRequest` 的单批条数/字节预算同时受 AppendEntries 批量预算与在途窗口约束。
+- 并行复制与调度解耦：`RaftNode` 新增独立复制线程池 `replication_pool_`（worker 数至少 `peers+2`）与 `replication_workers_` 状态表；`KickReplicationLocked` 为每个 Peer 独立提交复制 worker，同一 Peer 只允许一个 worker（有界在途单批窗口），`heartbeat_requested` 合并心跳请求；`RunReplicationWorker` 只负责该 Peer，退避/冲突重试仅阻塞自身；`ReplicateLogEntryToMajority` 改为唤醒 worker 后在条件变量 `replication_cv_` 等待多数派匹配，不再串行执行各 Peer RPC；`SendHeartbeats` 只把心跳作为复制池任务/标志提交，不再占用 `rpc_pool_`，选举 RequestVote 仍走 `rpc_pool_`；`Propose` 等待在失去 Leader/Stop 时由 `replication_cv_` 立即唤醒。
+- 旧 Term / 乱序 / 重复响应防护：
+  - `Replicator` 记录 `attempt_id / prev_index / last_sent_index` 与在途 entries/bytes；只处理当前在途 attempt 响应。
+  - `HandleAppendEntriesResponse`：`response.term < current_term` 的旧 Term 响应直接忽略；success 的 `match_index` 夹紧到本次实际发送尾部与 Leader 日志尾部，低于 `prev_index` 视为无效；`match_index` 只增不减，`next_index = max(next, match+1)`；拒绝响应只允许确定的冲突回退，且不低于 `match_index+1`、不向前推 `next_index`。
+  - `AdvanceCommitIndexUnlocked`：仅当前任期条目可直接按多数派推进 commit，旧任期只能被间接提交；HardState 持久化失败回滚内存 `commit_index`；commit 变化后通知 `replication_cv_`。
+  - `OnAppendEntries`：先整批校验条目索引连续紧随 `prev_log_index`（乱序/带洞整批拒绝、不部分写入），并拒绝覆盖 `<= commit_index_` 的冲突条目；重复请求幂等、旧 Term 请求拒绝、`leader_commit` 不回退。
+  - `ApplyCommittedEntries`：保持 `last_applied_ + 1` 严格递增、无空洞，`apply_mu_` 串行化并发 Apply；内部条目只走 `OnInternalEntryApplied`。
+- 新增测试 `tests/test_raft_replication_concurrency.cpp`（仅链接 `raft_core + GTest`，7/7 通过）：
+  1. `SlowFollowerDoesNotBlockFastFollower`：慢 1s 假 Peer 排在配置前面，Propose 仍在 300ms 内成功；
+  2. `InflightEntryWindowBoundsAppendEntriesBatch`：`max_inflight_entries=2` 时每批 <=2 条，索引 1..6 连续；
+  3. `InflightByteWindowBoundsAppendEntriesBatch`：`max_inflight_bytes=250` 时 batches 受字节窗口约束；
+  4. `StaleTermAndOversizedResponsesDoNotAdvanceCommit`：旧 Term 响应被忽略不推进 commit/apply，越界 `match_index` 夹紧且旧未提交条目随之后条目有序提交；
+  5. `FollowerRejectsGapOldTermAndCommittedConflict`：重复 AppendEntries 幂等、带洞请求整批拒绝、旧 Term 拒绝、已提交冲突拒绝、`leader_commit` 不回退；
+  6. `OnlyCurrentTermEntryAdvancesCommit`：预置 term=1 旧日志 + term=2 HardState，Leader term=3 仅把旧日志匹配到 index 2 时 commit 保持 0，当前任期 no-op(index 3) 匹配后才间接提交并按序 Apply 1、2；
+  7. `ConcurrentProposeAppliesStrictlyInOrder`：4 线程并发 20 次 Propose，业务 Apply 索引严格递增 2..21 无重复无空洞。
+- 回归：`test_raft_wal_hardstate` 10/10；旧 `test_raft_core_standalone` 等既有测试文件接口已落后于阶段 2 的 `span` 协议变更（按约定不维护旧测试，未修改）。`raft_core` 编译通过。改动未提交。

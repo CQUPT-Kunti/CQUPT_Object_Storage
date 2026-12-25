@@ -20,6 +20,11 @@ namespace raftdemo
     // AppendEntries 单次最多携带的日志条数（防止极小条目构造超大请求）。
     std::size_t max_append_entries_count{256U};
 
+    // 每个 Peer 允许的在途复制窗口（条目数与 payload 字节数）。
+    // 超出预算时不再构造/发送新的复制批次，由 Replicator 按 Peer 独立执行。
+    std::size_t max_inflight_entries{512U};
+    std::size_t max_inflight_bytes{8U * 1024U * 1024U};
+
     // WAL 段文件按字节 rollover 的阈值（默认 4 MiB），每个 Group 独立配置。
     std::size_t wal_segment_bytes{4U * 1024U * 1024U};
   };
@@ -58,6 +63,14 @@ namespace raftdemo
     if (limits.max_append_entries_count == 0)
     {
       return "max_append_entries_count must be greater than 0";
+    }
+    if (limits.max_inflight_entries == 0)
+    {
+      return "max_inflight_entries must be greater than 0";
+    }
+    if (limits.max_inflight_bytes == 0)
+    {
+      return "max_inflight_bytes must be greater than 0";
     }
     if (limits.wal_segment_bytes == 0)
     {

@@ -16,6 +16,7 @@ namespace raftdemo
   {
     constexpr auto kInitialRetryBackoff = std::chrono::milliseconds(20);
     constexpr auto kMaxRetryBackoff = std::chrono::milliseconds(500);
+    constexpr auto kMinReplicationRetryDelay = std::chrono::milliseconds(2);
 
     std::uint64_t SafeAddOne(std::uint64_t value)
     {
@@ -61,6 +62,34 @@ namespace raftdemo
     return append_inflight_ || snapshot_inflight_;
   }
 
+  std::uint64_t Replicator::InflightEntries() const
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    return static_cast<std::uint64_t>(inflight_entries_);
+  }
+
+  std::uint64_t Replicator::InflightBytes() const
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    return static_cast<std::uint64_t>(inflight_bytes_);
+  }
+
+  std::chrono::milliseconds Replicator::RetryDelay() const
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (next_retry_time_ != std::chrono::steady_clock::time_point{})
+    {
+      const auto now = std::chrono::steady_clock::now();
+      if (now < next_retry_time_)
+      {
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(next_retry_time_ - now);
+        return std::max(kMinReplicationRetryDelay, remaining);
+      }
+    }
+    return kMinReplicationRetryDelay;
+  }
+
   std::string Replicator::DebugString() const
   {
     std::lock_guard<std::mutex> lk(mu_);
@@ -68,6 +97,8 @@ namespace raftdemo
     oss << "peer=" << peer_.node_id
         << ", target_role=" << ReplicationTargetRoleName(target_role_)
         << ", append_inflight=" << append_inflight_
+        << ", inflight_entries=" << inflight_entries_
+        << ", inflight_bytes=" << inflight_bytes_
         << ", snapshot_inflight=" << snapshot_inflight_
         << ", backoff_ms=" << retry_backoff_.count()
         << ", append_rpc_started=" << append_rpc_started_
@@ -97,6 +128,9 @@ namespace raftdemo
 
     raft::AppendEntriesRequest request;
     bool should_install_snapshot = false;
+    std::uint64_t attempt_id = 0;
+    std::uint64_t attempt_prev_index = 0;
+    std::uint64_t attempt_last_sent_index = 0;
 
     {
       std::lock_guard<std::mutex> replicator_lk(mu_);
@@ -106,8 +140,8 @@ namespace raftdemo
         return true;
       }
 
-      // A single follower may have slow network or an unavailable server.  Do
-      // not let heartbeats/proposes create concurrent RPCs to the same peer.
+      // 每个 Peer 自身是有界窗口：已经有一批在途时不再发送新批；慢 Peer 只阻塞
+      // 自己的复制 worker，不会占用其他 Peer 的复制 worker。
       if (append_inflight_ || snapshot_inflight_)
       {
         return false;
@@ -131,8 +165,32 @@ namespace raftdemo
       }
       else
       {
+        const RaftLimits &limits = node_.config_.limits;
+        const std::size_t request_entries =
+            static_cast<std::size_t>(request.entries_size());
+        std::size_t request_bytes = 0;
+        for (int i = 0; i < request.entries_size(); ++i)
+        {
+          request_bytes += request.entries(i).payload().size();
+        }
+        if (request_entries > limits.max_inflight_entries ||
+            (request_entries > 1 && request_bytes > limits.max_inflight_bytes))
+        {
+          return false;
+        }
+
         append_inflight_ = true;
         ++append_rpc_started_;
+        attempt_id = ++append_attempt_seq_;
+        inflight_attempt_id_ = attempt_id;
+        inflight_prev_index_ = request.prev_log_index();
+        inflight_last_sent_index_ =
+            request_entries > 0 ? request.entries(request.entries_size() - 1).index()
+                                : request.prev_log_index();
+        inflight_entries_ = request_entries;
+        inflight_bytes_ = request_bytes;
+        attempt_prev_index = inflight_prev_index_;
+        attempt_last_sent_index = inflight_last_sent_index_;
       }
     }
 
@@ -191,7 +249,17 @@ namespace raftdemo
 
     bool matched = false;
     bool response_success = response->success();
-    matched = HandleAppendEntriesResponse(leader_term, target_index, *response, should_apply);
+    {
+      // 过期/重复响应防护：只接受当前在途 attempt 的响应。
+      std::lock_guard<std::mutex> replicator_lk(mu_);
+      if (attempt_id == 0 || attempt_id != inflight_attempt_id_)
+      {
+        return false;
+      }
+    }
+    matched = HandleAppendEntriesResponse(leader_term, target_index, *response,
+                                          attempt_id, attempt_prev_index,
+                                          attempt_last_sent_index, should_apply);
 
     {
       std::lock_guard<std::mutex> replicator_lk(mu_);
@@ -259,11 +327,16 @@ namespace raftdemo
     request->set_leader_commit(node_.commit_index_);
 
     const RaftLimits &limits = node_.config_.limits;
+    // 单批既受 AppendEntries 批量预算限制，也受每 Peer 在途窗口限制。
+    const std::size_t batch_entry_budget =
+        std::min(limits.max_append_entries_count, limits.max_inflight_entries);
+    const std::size_t batch_byte_budget =
+        std::min(limits.max_append_entries_bytes, limits.max_inflight_bytes);
     std::size_t entry_count = 0;
     std::size_t bytes_count = 0;
     for (std::uint64_t index = next_index;
          index <= node_.LastLogIndexLocked() &&
-         entry_count < limits.max_append_entries_count;
+         entry_count < batch_entry_budget;
          ++index)
     {
       const LogEntry *record = node_.LogAtIndexLocked(index);
@@ -275,7 +348,7 @@ namespace raftdemo
       // 批量预算独立于单条日志上限：超过预算的条目单独放行（entry_count == 0），
       // 由单条上限与 gRPC 消息上限共同约束请求大小。
       const std::size_t next_bytes = bytes_count + record->payload.size();
-      if (entry_count > 0 && next_bytes > limits.max_append_entries_bytes)
+      if (entry_count > 0 && next_bytes > batch_byte_budget)
       {
         break;
       }
@@ -299,6 +372,9 @@ namespace raftdemo
   bool Replicator::HandleAppendEntriesResponse(std::uint64_t leader_term,
                                                std::uint64_t target_index,
                                                const raft::AppendEntriesResponse &response,
+                                               std::uint64_t attempt_id,
+                                               std::uint64_t attempt_prev_index,
+                                               std::uint64_t attempt_last_sent_index,
                                                bool *should_apply)
   {
     std::lock_guard<std::mutex> lk(node_.mu_);
@@ -319,12 +395,44 @@ namespace raftdemo
       return false;
     }
 
+    // 旧 Term / 过期响应：直接忽略，不回退 next_index/match_index，不推进 commit。
+    if (response.term() < node_.current_term_)
+    {
+      return false;
+    }
+
+    if (attempt_id == 0)
+    {
+      return false;
+    }
+
     if (response.success())
     {
       auto &match_index = node_.match_index_[peer_.node_id];
       auto &next_index = node_.next_index_[peer_.node_id];
-      match_index = std::max<std::uint64_t>(match_index, response.match_index());
-      next_index = std::max<std::uint64_t>(next_index, SafeAddOne(response.match_index()));
+
+      // 响应只能证明本次实际发送的日志范围：乱序、重复或伪造的
+      // match_index 若越过本次发送尾部，最多推进到 attempt_last_sent_index，
+      // 不允许跨缺口推进，也不允许越过 Leader 当前日志尾部。
+      std::uint64_t reported_match = response.match_index();
+      const std::uint64_t upper_bound =
+          std::min<std::uint64_t>(attempt_last_sent_index, node_.LastLogIndexLocked());
+      if (reported_match > upper_bound)
+      {
+        reported_match = upper_bound;
+      }
+      // success 至少应确认 prev_log_index 已匹配，否则视为无效/乱序响应。
+      if (reported_match < attempt_prev_index)
+      {
+        return false;
+      }
+
+      if (reported_match > match_index)
+      {
+        match_index = reported_match;
+      }
+      // next_index 只增不减（除非确定冲突由拒绝路径回退），且始终位于 match 之后。
+      next_index = std::max<std::uint64_t>(next_index, SafeAddOne(match_index));
 
       if (target_role_ == ReplicationTargetRole::kCommittedVoter)
       {
@@ -336,10 +444,14 @@ namespace raftdemo
         }
       }
 
+      // 即使 commit 未变化，也要唤醒等待多数派匹配的 Propose。
+      node_.replication_cv_.notify_all();
       return target_index == 0 || match_index >= target_index;
     }
 
     auto &next_index = node_.next_index_[peer_.node_id];
+    auto &match_index = node_.match_index_[peer_.node_id];
+    const std::uint64_t matched_floor = SafeAddOne(match_index);
     std::uint64_t hinted_next = 0;
 
     if (response.conflict_term() != 0)
@@ -372,18 +484,20 @@ namespace raftdemo
     {
       hinted_next = leader_last_next;
     }
+    if (hinted_next == 0)
+    {
+      hinted_next = next_index > 1 ? next_index - 1 : 1;
+    }
 
-    if (hinted_next > 0)
+    // 确定冲突回退不能退到已知已匹配前缀之前（不能跨过 match_index），
+    // 也不能把 next_index 向前推；重复/过期拒绝响应因此是幂等且不回退的。
+    if (hinted_next < matched_floor)
+    {
+      hinted_next = matched_floor;
+    }
+    if (next_index == 0 || hinted_next < next_index)
     {
       next_index = hinted_next;
-    }
-    else if (next_index > 1)
-    {
-      --next_index;
-    }
-    else
-    {
-      next_index = 1;
     }
 
     // Do not clamp next_index to FirstLogIndex here.  Leaving it below the
@@ -426,6 +540,11 @@ namespace raftdemo
   void Replicator::FinishAppendRpcLocked()
   {
     append_inflight_ = false;
+    inflight_attempt_id_ = 0;
+    inflight_prev_index_ = 0;
+    inflight_last_sent_index_ = 0;
+    inflight_entries_ = 0;
+    inflight_bytes_ = 0;
     ++append_rpc_finished_;
   }
 

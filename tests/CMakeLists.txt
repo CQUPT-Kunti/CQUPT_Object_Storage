@@ -1168,3 +1168,29 @@ gtest_discover_tests(test_raft_wal_hardstate
   PROPERTIES
     LABELS "platform-neutral"
 )
+
+# =========================
+# Replication concurrency / commit / apply test（阶段 4）：
+# 仅链接 raft_core，覆盖并行复制、窗口预算、乱序/旧 Term 响应防护与有序 Apply。
+# =========================
+add_executable(test_raft_replication_concurrency
+  test_raft_replication_concurrency.cpp
+)
+
+target_link_libraries(test_raft_replication_concurrency
+  PRIVATE
+    raft_core
+    GTest::gtest_main
+)
+
+target_include_directories(test_raft_replication_concurrency
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+gtest_discover_tests(test_raft_replication_concurrency
+  DISCOVERY_TIMEOUT 60
+  DISCOVERY_MODE PRE_TEST
+  PROPERTIES
+    LABELS "platform-neutral"
+)
