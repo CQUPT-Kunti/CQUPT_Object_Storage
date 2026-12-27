@@ -1262,7 +1262,6 @@ namespace raftdemo
       const AddLearnerProposalRequest &request)
   {
     AddLearnerProposalResult result;
-    result.canonical_node_id = request.node_id;
     result.assigned_raft_id = request.candidate_raft_id;
 
     if (const auto validation_error = ValidateAddLearnerProposalRequest(request);
@@ -1363,128 +1362,6 @@ namespace raftdemo
     result.membership_epoch = membership_.config_index;
     result.committed_membership_changed = false;
     result.message = "AddLearner proposal admitted into learner set; learner catch-up pending";
-    return result;
-  }
-
-  AddLearnerProposalResult RaftNode::PromoteReadyLearnerBatch(
-      const AddLearnerProposalRequest &request)
-  {
-    AddLearnerProposalResult result;
-    result.canonical_node_id = request.node_id;
-    result.assigned_raft_id = request.candidate_raft_id;
-
-    if (const auto validation_error = ValidateAddLearnerProposalRequest(request);
-        validation_error.has_value())
-    {
-      result.status = AddLearnerProposalStatus::kInvalidArgument;
-      result.message = *validation_error;
-      return result;
-    }
-
-    std::uint64_t log_index = 0;
-    {
-      std::lock_guard<std::mutex> lk(mu_);
-      result.leader_id = leader_id_;
-      result.term = current_term_;
-      result.membership_epoch = membership_.config_index;
-      if (!running_.load())
-      {
-        result.status = AddLearnerProposalStatus::kNodeStopping;
-        result.message = "node is stopping";
-        return result;
-      }
-      if (role_ != Role::kLeader)
-      {
-        result.status = AddLearnerProposalStatus::kNotLeader;
-        result.message = "batch learner promotion authority belongs to the current leader";
-        return result;
-      }
-      result.leader_id = config_.node_id;
-
-      if (FindMember(membership_.voters, request.candidate_raft_id) != nullptr ||
-          (membership_.Joint() &&
-           FindMember(membership_.next_voters, request.candidate_raft_id) != nullptr))
-      {
-        result.status = AddLearnerProposalStatus::kRejected;
-        result.message = "candidate_raft_id already exists in committed voter set";
-        return result;
-      }
-      const PeerConfig *learner =
-          FindMember(membership_.learners, request.candidate_raft_id);
-      if (learner == nullptr)
-      {
-        result.status = AddLearnerProposalStatus::kRejected;
-        result.message = "promotion requires an existing pending learner";
-        return result;
-      }
-      if (membership_change_in_progress_ || membership_.Joint() ||
-          effective_membership_index_ > membership_.config_index)
-      {
-        result.status = AddLearnerProposalStatus::kPendingMembershipChange;
-        result.message = "another membership change is in progress";
-        return result;
-      }
-      const auto match_it = match_index_.find(request.candidate_raft_id);
-      const std::uint64_t highest_observed =
-          match_it == match_index_.end() ? 0 : match_it->second;
-      if (highest_observed == 0 || highest_observed < commit_index_)
-      {
-        result.status = AddLearnerProposalStatus::kPendingMembershipChange;
-        result.message = "learner promotion blocked because learner is still catching up";
-        return result;
-      }
-
-      MembershipConfig joint = membership_;
-      joint.next_voters = membership_.voters;
-      joint.next_voters.push_back(*learner);
-      joint.learners.erase(
-          std::remove_if(joint.learners.begin(), joint.learners.end(),
-                         [&request](const PeerConfig &member)
-                         { return member.node_id == request.candidate_raft_id; }),
-          joint.learners.end());
-      NormalizeMembershipConfig(&joint);
-      membership_change_in_progress_ = true;
-      log_index = AppendMembershipConfigLocked(joint);
-      if (log_index == 0)
-      {
-        membership_change_in_progress_ = false;
-        result.status = AddLearnerProposalStatus::kRejected;
-        result.message = "failed to append joint membership config";
-        return result;
-      }
-      result.leader_id = config_.node_id;
-    }
-
-    MembershipChangeResult change_result;
-    if (!CommitMembershipEntryInternal(log_index, &change_result))
-    {
-      std::lock_guard<std::mutex> lk(mu_);
-      membership_change_in_progress_ = false;
-      result.status = ToAddLearnerStatus(change_result.status);
-      result.leader_id = change_result.leader_id;
-      result.term = change_result.term;
-      result.membership_epoch = change_result.config_index;
-      result.message = change_result.message;
-      return result;
-    }
-    if (!FinalizeJointMembership(&change_result))
-    {
-      result.status = ToAddLearnerStatus(change_result.status);
-      result.leader_id = change_result.leader_id;
-      result.term = change_result.term;
-      result.membership_epoch = change_result.config_index;
-      result.message = change_result.message;
-      return result;
-    }
-
-    std::lock_guard<std::mutex> lk(mu_);
-    result.status = AddLearnerProposalStatus::kAcceptedPendingCommit;
-    result.leader_id = leader_id_;
-    result.term = current_term_;
-    result.membership_epoch = membership_.config_index;
-    result.committed_membership_changed =
-        FindMember(membership_.voters, request.candidate_raft_id) != nullptr;
-    result.message = "learner promoted into committed voter set";
     return result;
   }
 

@@ -257,11 +257,6 @@ namespace raftdemo
         {
           return &entry;
         }
-        if (!entry.canonical_node_id.empty() &&
-            entry.canonical_node_id == request.node_id())
-        {
-          return &entry;
-        }
       }
       return nullptr;
     }
@@ -289,20 +284,6 @@ namespace raftdemo
       return highest_observed >= runtime_summary.committed_log_index;
     }
 
-    std::size_t CountReadyRuntimeLearners(
-        const RuntimeMembershipSummary &runtime_summary)
-    {
-      std::size_t ready_count = 0U;
-      for (const auto &entry : runtime_summary.learner_entries)
-      {
-        if (IsRuntimeLearnerReadyToPromote(runtime_summary, entry))
-        {
-          ++ready_count;
-        }
-      }
-      return ready_count;
-    }
-
     std::string BuildJoinLearnerStatusMessage(
         const std::string &base_message,
         const RuntimeMembershipSummary &runtime_summary,
@@ -323,45 +304,23 @@ namespace raftdemo
                       request.candidate_raft_id()) != runtime_summary.voter_ids.end())
         {
           oss << "; learner_status=promoted"
-              << "; promotion_status=batch_promoted"
-              << "; promotion_batch_size=2"
-              << "; promotion_policy=odd_committed_voter_count_only";
+              << "; promotion_status=joint_consensus_promoted"
+              << "; promotion_policy=joint_consensus";
         }
         return oss.str();
       }
 
-      const std::size_t ready_learner_count =
-          CountReadyRuntimeLearners(runtime_summary);
       const bool ready_to_promote =
           IsRuntimeLearnerReadyToPromote(runtime_summary, *entry);
-      const bool waiting_for_pair =
-          ready_to_promote && runtime_summary.voter_count > 0 &&
-          ((runtime_summary.voter_count + 1U) % 2U == 0U);
 
       oss << "; learner_status="
           << (ready_to_promote ? "ready_to_promote" : "pending")
           << "; learner_match_index=" << entry->match_index
           << "; learner_next_index=" << entry->next_index
           << "; learner_ready_index=" << runtime_summary.committed_log_index
-          << "; promotion_status=";
-      if (waiting_for_pair)
-      {
-        oss << "waiting_for_pair"
-            << "; promotion_block_reason=even_voter_count";
-      }
-      else if (ready_to_promote && ready_learner_count == 2U)
-      {
-        oss << "ready_pair";
-      }
-      else if (ready_to_promote)
-      {
-        oss << "ready_to_promote";
-      }
-      else
-      {
-        oss << "catching_up";
-      }
-      oss << "; promotion_policy=odd_committed_voter_count_only";
+          << "; promotion_status="
+          << (ready_to_promote ? "ready_to_promote" : "catching_up")
+          << "; promotion_policy=joint_consensus";
       return oss.str();
     }
 
@@ -1061,28 +1020,6 @@ namespace raftdemo
           request.persistent_generation();
       proposal_request.data_dir_fingerprint = request.data_dir_fingerprint();
       return proposal_request;
-    }
-
-    bool ShouldRouteJoinDuplicateToBatchPromotion(
-        const AddLearnerProposalResult &proposal_result,
-        const RuntimeMembershipSummary &runtime_summary,
-        const raft::JoinMetadataClusterRequest &request)
-    {
-      if (proposal_result.status != AddLearnerProposalStatus::kDuplicate)
-      {
-        return false;
-      }
-
-      const auto *entry = FindRuntimeLearnerEntry(runtime_summary, request);
-      if (entry == nullptr)
-      {
-        return false;
-      }
-      if (!IsRuntimeLearnerReadyToPromote(runtime_summary, *entry))
-      {
-        return false;
-      }
-      return CountReadyRuntimeLearners(runtime_summary) == 2U;
     }
 
     raft::MetadataStatusCode ToJoinMetadataStatusCode(
@@ -1829,12 +1766,38 @@ namespace raftdemo
         node_.ProposeAddLearner(proposal_request);
     RuntimeMembershipSummary latest_runtime_summary =
         node_.GetRuntimeMembershipSummary();
-    if (ShouldRouteJoinDuplicateToBatchPromotion(proposal_result,
-                                                 latest_runtime_summary,
-                                                 *request))
+    if (proposal_result.status == AddLearnerProposalStatus::kDuplicate)
     {
-      proposal_result = node_.PromoteReadyLearnerBatch(proposal_request);
-      latest_runtime_summary = node_.GetRuntimeMembershipSummary();
+      const RuntimeMembershipEntry *entry =
+          FindRuntimeLearnerEntry(latest_runtime_summary, *request);
+      if (entry != nullptr &&
+          IsRuntimeLearnerReadyToPromote(latest_runtime_summary, *entry))
+      {
+        const MembershipChangeResult promotion =
+            node_.AddNode(request->candidate_raft_id(),
+                          request->candidate_raft_address());
+        if (promotion.status == MembershipChangeStatus::kOk)
+        {
+          proposal_result.status =
+              AddLearnerProposalStatus::kAcceptedPendingCommit;
+          proposal_result.membership_epoch = promotion.config_index;
+          proposal_result.committed_membership_changed = true;
+          proposal_result.leader_id = promotion.leader_id;
+          proposal_result.term = promotion.term;
+          proposal_result.message =
+              "learner promoted into committed voter set via joint consensus";
+        }
+        else if (promotion.status == MembershipChangeStatus::kPending)
+        {
+          proposal_result.status =
+              AddLearnerProposalStatus::kPendingMembershipChange;
+          proposal_result.membership_epoch = promotion.config_index;
+          proposal_result.leader_id = promotion.leader_id;
+          proposal_result.term = promotion.term;
+          proposal_result.message = promotion.message;
+        }
+        latest_runtime_summary = node_.GetRuntimeMembershipSummary();
+      }
     }
 
     const NodeStatusSnapshot latest_status = node_.GetStatusSnapshot();

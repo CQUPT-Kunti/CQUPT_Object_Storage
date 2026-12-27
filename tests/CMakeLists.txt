@@ -1302,3 +1302,21 @@ gtest_discover_tests(test_raft_mock_meta_data
   PROPERTIES
     LABELS "platform-neutral"
 )
+
+# =========================
+# Full acceptance performance benchmark（阶段 9）：
+# 3 节点提议吞吐/延迟、WAL append+sync 吞吐、重启 WAL 恢复耗时。
+# =========================
+add_executable(bench_raft_stage9
+  bench_raft_stage9.cpp
+)
+
+target_link_libraries(bench_raft_stage9
+  PRIVATE
+    raft_core
+)
+
+target_include_directories(bench_raft_stage9
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)

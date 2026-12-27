@@ -84,7 +84,6 @@ namespace raftdemo
     std::uint64_t last_snapshot_index{0};
     std::uint64_t last_applied_index{0};
     std::uint64_t observed_last_log_index{0};
-    std::string canonical_node_id;
   };
 
   struct RuntimeMembershipSummary
@@ -183,7 +182,6 @@ namespace raftdemo
     std::uint64_t term{0};
     std::uint64_t membership_epoch{0};
     bool committed_membership_changed{false};
-    std::string canonical_node_id;
     std::int32_t assigned_raft_id{0};
     std::string message;
 
@@ -231,10 +229,8 @@ namespace raftdemo
     // 同一时刻只允许一个成员变更进行中。
     MembershipChangeResult AddNode(int node_id, const std::string &address);
     MembershipChangeResult RemoveNode(int node_id);
-    // 兼容 Metadata Join 通路：admission 只提交 Learner 配置，promotion 走 Joint Consensus。
+    // 兼容 Metadata Join 准入：只提交 Learner 配置；提升走 AddNode 的 Joint Consensus。
     AddLearnerProposalResult ProposeAddLearner(
-        const AddLearnerProposalRequest &request);
-    AddLearnerProposalResult PromoteReadyLearnerBatch(
         const AddLearnerProposalRequest &request);
     bool IsRunning() const;
 

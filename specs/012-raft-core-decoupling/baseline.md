@@ -202,3 +202,25 @@ Store / StorageNode / 集成对象存储 / View / Cluster 等测试（`store_*`�
   6. `OnlyCurrentTermEntryAdvancesCommit`：预置 term=1 旧日志 + term=2 HardState，Leader term=3 仅把旧日志匹配到 index 2 时 commit 保持 0，当前任期 no-op(index 3) 匹配后才间接提交并按序 Apply 1、2；
   7. `ConcurrentProposeAppliesStrictlyInOrder`：4 线程并发 20 次 Propose，业务 Apply 索引严格递增 2..21 无重复无空洞。
 - 回归：`test_raft_wal_hardstate` 10/10；旧 `test_raft_core_standalone` 等既有测试文件接口已落后于阶段 2 的 `span` 协议变更（按约定不维护旧测试，未修改）。`raft_core` 编译通过。改动未提交。
+
+## 11. 阶段 9（T022–T024）验收记录
+
+- 回归环境：4 核限制（`taskset -c 0-3`），日志见 `build/test_*_stage9.log`。
+- 全量回归结果（阶段 3–8 新测试 + 业务场景，共 62 个用例，全部通过；阶段 0/1 旧测试文件沿用阶段 2 前接口或已变更的旧诊断文案，按约定不维护旧测试，其验收点由以下新测试覆盖）：
+
+| target | 用例数 | 结果 | 耗时 |
+| --- | --- | --- | --- |
+| `test_raft_wal_hardstate` | 10 | 10/10 | 0.57s |
+| `test_raft_replication_concurrency` | 7 | 7/7 | 4.46s |
+| `test_raft_multi_group` | 6 | 6/6 | 5.26s |
+| `test_raft_snapshot_stage6` | 6 | 6/6 | 0.99s |
+| `test_raft_membership_stage7` | 6 | 6/6 | 15.98s |
+| `test_raft_mock_meta_data` | 4 | 4/4 | 1.07s |
+| `test_metadata_client_scenario` | 23 | 23/23 | 7.11s |
+
+- 覆盖范围：恢复测试（WAL/torn tail/索引重建、Snapshot 1000 → WAL 1001–1003 衔接、在线安装失败回滚）、故障注入（旧 Term/乱序/冲突/慢 Follower/不可达 Learner/成员变更中断重启/未知 GroupId 拒绝）、隔离测试（多 Group 状态/存储/快照/成员隔离、A 组故障不影响 B 组、Meta/Data Mock 复用同一 Core）。
+- 旧路径清理：
+  - 确认 `raft_core` 无 `ProposeMetadata` / `MetadataServiceImpl` 注册 / 全量日志重写 / 文本 `Command` 格式；`Command` 仅为二进制 payload 包装，持久化只走增量 WAL + 独立 HardState。
+  - 删除旧 `PromoteReadyLearnerBatch` 批量晋升实现与 `AddLearnerProposalResult::canonical_node_id`、`RuntimeMembershipEntry::canonical_node_id` 死字段；Metadata Join 重复准入且 Learner 已追平时改走 `AddNode` 的 Joint Consensus 晋升，诊断字段统一为 `promotion_policy=joint_consensus`。
+  - 旧阶段 1 测试 `test_raft_core_standalone` 仍使用阶段 2 之前的字符串 payload / 旧 Apply 签名，按约定不维护旧测试，未纳入本次构建；纯 Core 独立装配由阶段 3–8 新测试（仅链接 `raft_core`）覆盖。
+- 性能基线：见 `perf-baseline.md`（3 节点提议吞吐/延迟、WAL 追加+同步吞吐、重启 WAL 恢复耗时）。
