@@ -1320,3 +1320,28 @@ target_include_directories(bench_raft_stage9
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
+
+# =========================
+# 013 US1：确定性 PG 寻址与固定 PGMap。
+# =========================
+add_executable(test_pg_layout
+  test_pg_layout.cpp
+)
+
+target_link_libraries(test_pg_layout
+  PRIVATE
+    storage_modules
+    GTest::gtest_main
+)
+
+target_include_directories(test_pg_layout
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+gtest_discover_tests(test_pg_layout
+  DISCOVERY_TIMEOUT 60
+  DISCOVERY_MODE PRE_TEST
+  PROPERTIES
+    LABELS "platform-neutral"
+)

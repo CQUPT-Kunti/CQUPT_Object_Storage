@@ -508,6 +508,193 @@ namespace clusterdemo
             return true;
         }
 
+        void ValidatePgRuntime(const ClusterConfig &config,
+                               ClusterConfigValidationResult *result)
+        {
+            const PgRuntimeSection &pg = config.pg_runtime;
+            const std::uint64_t pg_count = pg.pg_count.value_or(1);
+            const std::uint32_t hash_version = pg.hash_version.value_or(1);
+            const std::uint64_t map_epoch = pg.map_epoch.value_or(1);
+            bool pg_count_valid = true;
+            if (pg_count == 0 || pg_count > 1024)
+            {
+                AppendIssue(result,
+                            ClusterConfigIssueCode::kInvalidPgRuntime,
+                            "pg_runtime.pg_count",
+                            "pg_count must be in 1..1024");
+                pg_count_valid = false;
+            }
+            if (hash_version != 1)
+            {
+                AppendIssue(result,
+                            ClusterConfigIssueCode::kInvalidPgRuntime,
+                            "pg_runtime.hash_version",
+                            "only hash_version=1 is supported");
+            }
+            if (map_epoch == 0)
+            {
+                AppendIssue(result,
+                            ClusterConfigIssueCode::kInvalidPgRuntime,
+                            "pg_runtime.map_epoch",
+                            "map_epoch must be >= 1");
+            }
+
+            if (config.storage_nodes.size() < config.chunk_policy.replica_count)
+            {
+                AppendIssue(result,
+                            ClusterConfigIssueCode::kInsufficientStorageNodes,
+                            "storage_nodes",
+                            "storage_nodes size must be >= chunk_policy.replica_count");
+            }
+
+            std::vector<const StorageNodeConfig *> sorted;
+            sorted.reserve(config.storage_nodes.size());
+            bool storage_ok = true;
+            for (std::size_t index = 0; index < config.storage_nodes.size(); ++index)
+            {
+                const StorageNodeConfig &node = config.storage_nodes[index];
+                const std::string field_prefix =
+                    "storage_nodes[" + std::to_string(index) + "]";
+                if (!node.node_id.has_value() || !IsValidNodeId(*node.node_id))
+                {
+                    AppendIssue(result,
+                                ClusterConfigIssueCode::kInvalidNodeId,
+                                field_prefix + ".node_id",
+                                "StorageNode node_id is required for PG mapping",
+                                ClusterNodeType::kStorage,
+                                node.node_id.value_or(""),
+                                node.endpoint);
+                    storage_ok = false;
+                    continue;
+                }
+                if (node.raft_id.has_value() && *node.raft_id <= 0)
+                {
+                    AppendIssue(result,
+                                ClusterConfigIssueCode::kInvalidRaftId,
+                                field_prefix + ".raft_id",
+                                "raft_id must be > 0",
+                                ClusterNodeType::kStorage,
+                                *node.node_id,
+                                node.endpoint);
+                    storage_ok = false;
+                    continue;
+                }
+                sorted.push_back(&node);
+            }
+            if (!storage_ok || sorted.empty())
+            {
+                return;
+            }
+
+            std::sort(sorted.begin(),
+                      sorted.end(),
+                      [](const StorageNodeConfig *lhs,
+                         const StorageNodeConfig *rhs) {
+                          return *lhs->node_id < *rhs->node_id;
+                      });
+
+            std::unordered_set<std::int32_t> raft_ids;
+            for (std::size_t index = 0; index < sorted.size(); ++index)
+            {
+                const StorageNodeConfig &node = *sorted[index];
+                const std::int32_t raft_id =
+                    node.raft_id.value_or(static_cast<std::int32_t>(index) + 1);
+                if (!raft_ids.insert(raft_id).second)
+                {
+                    AppendIssue(result,
+                                ClusterConfigIssueCode::kDuplicateRaftId,
+                                "storage_nodes.raft_id",
+                                "resolved PG raft_id must be unique across storage nodes",
+                                ClusterNodeType::kStorage,
+                                *node.node_id,
+                                node.endpoint);
+                }
+            }
+
+            std::uint32_t max_endpoint_port = 0;
+            std::unordered_set<std::uint32_t> endpoint_ports;
+            auto collect_endpoint = [&](const std::string &endpoint) {
+                std::uint16_t port = 0;
+                if (!ParseEndpoint(endpoint, nullptr, &port))
+                {
+                    return;
+                }
+                endpoint_ports.insert(port);
+                max_endpoint_port =
+                    std::max(max_endpoint_port, static_cast<std::uint32_t>(port));
+            };
+            for (const ViewNodeConfig &node : config.view_nodes)
+            {
+                collect_endpoint(node.endpoint);
+            }
+            for (const MetadataNodeConfig &node : config.metadata_nodes)
+            {
+                collect_endpoint(node.endpoint);
+            }
+            for (const StorageNodeConfig &node : config.storage_nodes)
+            {
+                collect_endpoint(node.endpoint);
+            }
+
+            std::uint32_t base = 0;
+            if (pg.data_raft_port_base.has_value())
+            {
+                base = pg.data_raft_port_base.value();
+                if (base == 0)
+                {
+                    AppendIssue(result,
+                                ClusterConfigIssueCode::kInvalidPgRuntime,
+                                "pg_runtime.data_raft_port_base",
+                                "data_raft_port_base must be > 0");
+                    return;
+                }
+            }
+            else
+            {
+                if (max_endpoint_port >=
+                    std::numeric_limits<std::uint16_t>::max())
+                {
+                    AppendIssue(result,
+                                ClusterConfigIssueCode::kPgRaftPortConflict,
+                                "pg_runtime.data_raft_port_base",
+                                "no free port range remains for PG Raft addresses");
+                    return;
+                }
+                base = max_endpoint_port + 1U;
+            }
+
+            if (!pg_count_valid)
+            {
+                return;
+            }
+            const std::uint64_t slot_count =
+                pg_count * static_cast<std::uint64_t>(sorted.size());
+            if (slot_count == 0 ||
+                static_cast<std::uint64_t>(base) + slot_count - 1 >
+                    std::numeric_limits<std::uint16_t>::max())
+            {
+                AppendIssue(result,
+                            ClusterConfigIssueCode::kPgRaftPortConflict,
+                            "pg_runtime.data_raft_port_base",
+                            "PG Raft port range exceeds 65535");
+                return;
+            }
+            for (std::uint64_t offset = 0; offset < slot_count; ++offset)
+            {
+                const std::uint32_t port =
+                    base + static_cast<std::uint32_t>(offset);
+                if (endpoint_ports.find(port) != endpoint_ports.end())
+                {
+                    AppendIssue(result,
+                                ClusterConfigIssueCode::kPgRaftPortConflict,
+                                "pg_runtime.data_raft_port_base",
+                                "PG Raft port " + std::to_string(port) +
+                                    " conflicts with configured node endpoint");
+                    return;
+                }
+            }
+        }
+
         std::string MakeEndpoint(const std::string &host, const std::uint16_t port)
         {
             return host + ":" + std::to_string(port);
@@ -1407,6 +1594,37 @@ namespace clusterdemo
             return runtime;
         }
 
+        [[nodiscard]] PgRuntimeSection ParsePgRuntimeSection(
+            const JsonValue::Object &root)
+        {
+            PgRuntimeSection runtime;
+            const JsonValue *section_value = FindObjectField(root, "pg_runtime");
+            if (section_value == nullptr ||
+                std::holds_alternative<std::nullptr_t>(section_value->storage))
+            {
+                return runtime;
+            }
+
+            const JsonValue::Object &section =
+                ExpectObject(*section_value, "pg_runtime");
+            runtime.pg_count = OptionalUnsignedField(section, "pg_count");
+            runtime.hash_version = OptionalUint32Field(section, "hash_version");
+            runtime.map_epoch = OptionalUnsignedField(section, "map_epoch");
+            const auto port_base =
+                OptionalUnsignedField(section, "data_raft_port_base");
+            if (port_base.has_value())
+            {
+                if (*port_base > std::numeric_limits<std::uint16_t>::max())
+                {
+                    throw std::runtime_error(
+                        "pg_runtime.data_raft_port_base must be <= 65535");
+                }
+                runtime.data_raft_port_base =
+                    static_cast<std::uint16_t>(*port_base);
+            }
+            return runtime;
+        }
+
         [[nodiscard]] ClusterChecksumAlgorithm ParseChecksumAlgorithm(
             const std::string &value)
         {
@@ -1505,8 +1723,22 @@ namespace clusterdemo
                 const JsonValue::Object &failure_domain = ExpectObject(
                     RequireObjectField(node, "failure_domain", "storage_node"),
                     "storage_node.failure_domain");
+                const auto raft_id_value = OptionalUnsignedField(node, "raft_id");
+                std::optional<std::int32_t> raft_id;
+                if (raft_id_value.has_value())
+                {
+                    if (*raft_id_value >
+                        static_cast<std::uint64_t>(
+                            std::numeric_limits<std::int32_t>::max()))
+                    {
+                        throw std::runtime_error(
+                            "storage_node.raft_id exceeds int32 range");
+                    }
+                    raft_id = static_cast<std::int32_t>(*raft_id_value);
+                }
                 config.storage_nodes.push_back(StorageNodeConfig{
                     .node_id = OptionalStringField(node, "node_id"),
+                    .raft_id = raft_id,
                     .endpoint = ExpectString(
                         RequireObjectField(node, "endpoint", "storage_node"),
                         "storage_node.endpoint"),
@@ -1621,6 +1853,7 @@ namespace clusterdemo
             config.store_runtime = ParseStoreRuntimeSection(root);
             config.view_runtime = ParseViewRuntimeSection(root);
             config.raft_runtime = ParseRaftRuntimeSection(root);
+            config.pg_runtime = ParsePgRuntimeSection(root);
             return config;
         }
     } // namespace
@@ -2038,6 +2271,7 @@ namespace clusterdemo
 
         ValidateChunkPolicy(config.chunk_policy, &result);
         ValidateTimeoutPolicy(config.timeouts, &result);
+        ValidatePgRuntime(config, &result);
 
         const ClusterConfigValidationResult membership_validation =
             ValidateInitialRaftMembership(config);
@@ -2444,6 +2678,37 @@ namespace clusterdemo
             });
         }
 
+        config.pg_runtime.pg_count = 1;
+        config.pg_runtime.hash_version = 1;
+        config.pg_runtime.map_epoch = 1;
+        std::uint32_t max_endpoint_port = 0;
+        auto observe_endpoint = [&](const std::string &endpoint) {
+            std::uint16_t port = 0;
+            if (ParseEndpoint(endpoint, nullptr, &port))
+            {
+                max_endpoint_port =
+                    std::max(max_endpoint_port, static_cast<std::uint32_t>(port));
+            }
+        };
+        for (const ViewNodeConfig &node : config.view_nodes)
+        {
+            observe_endpoint(node.endpoint);
+        }
+        for (const MetadataNodeConfig &node : config.metadata_nodes)
+        {
+            observe_endpoint(node.endpoint);
+        }
+        for (const StorageNodeConfig &node : config.storage_nodes)
+        {
+            observe_endpoint(node.endpoint);
+        }
+        if (max_endpoint_port <
+            std::numeric_limits<std::uint16_t>::max())
+        {
+            config.pg_runtime.data_raft_port_base =
+                static_cast<std::uint16_t>(max_endpoint_port + 1U);
+        }
+
         config.initial_raft_membership.membership_epoch =
             request.generation_seed.value_or(1);
         for (const MetadataNodeConfig &node : config.metadata_nodes)
@@ -2814,6 +3079,10 @@ namespace clusterdemo
             {
                 oss << "      \"node_id\": null,\n";
             }
+            if (node.raft_id.has_value())
+            {
+                oss << "      \"raft_id\": " << *node.raft_id << ",\n";
+            }
             oss << "      \"endpoint\": " << JsonString(node.endpoint) << ",\n";
             oss << "      \"data_dir\": " << JsonPath(node.data_dir) << ",\n";
             oss << "      \"capacity_bytes\": " << node.capacity_bytes << ",\n";
@@ -2891,6 +3160,23 @@ namespace clusterdemo
         oss << "    \"liveness_dead_timeout_ms\": "
             << ToMillis(config.timeouts.liveness_dead_timeout) << "\n";
         oss << "  }";
+
+        {
+            bool first = true;
+            std::ostringstream section;
+            AppendOptionalJsonUnsignedField(&section, "pg_count",
+                                            config.pg_runtime.pg_count, &first);
+            AppendOptionalJsonUnsignedField(&section, "hash_version",
+                                            config.pg_runtime.hash_version, &first);
+            AppendOptionalJsonUnsignedField(&section, "map_epoch",
+                                            config.pg_runtime.map_epoch, &first);
+            AppendOptionalJsonUnsignedField(&section, "data_raft_port_base",
+                                            config.pg_runtime.data_raft_port_base, &first);
+            if (!first)
+            {
+                oss << ",\n  \"pg_runtime\": {\n" << section.str() << "\n  }";
+            }
+        }
 
         {
             bool first = true;
@@ -3131,6 +3417,12 @@ namespace clusterdemo
             return "identity_config_mismatch";
         case ClusterConfigIssueCode::kUnsupportedDurabilityMode:
             return "unsupported_durability_mode";
+        case ClusterConfigIssueCode::kInsufficientStorageNodes:
+            return "insufficient_storage_nodes";
+        case ClusterConfigIssueCode::kInvalidPgRuntime:
+            return "invalid_pg_runtime";
+        case ClusterConfigIssueCode::kPgRaftPortConflict:
+            return "pg_raft_port_conflict";
         case ClusterConfigIssueCode::kUnknown:
         default:
             return "unknown";

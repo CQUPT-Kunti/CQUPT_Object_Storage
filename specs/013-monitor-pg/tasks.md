@@ -33,8 +33,8 @@ description: "Task list for 013 Monitor & PG placement feature"
 
 **Purpose**: 建立 013 基线与构建/测试接线认知；不改变任何业务行为。
 
-- [ ] T001 Create `specs/013-monitor-pg/baseline.md`: 记录现有 ViewNode 7 个 RPC 契约、旧副本列表 Manifest 语义、`ClusterConfig` 现有字段与生成入口、`view_node_app` / `storage_node_app` 启停方式、4 核构建/测试命令、`raft_core` 仅链接 `raft_proto` 的现状，以及“绝不改变”清单（FR-004, FR-012, SC-008）
-- [ ] T002 [P] Confirm build and test wiring in `CMakeLists.txt` and `tests/CMakeLists.txt`: 明确新增源文件加入 `RAFT_008_PLANNED_CORE_SOURCES`（经 `raft_collect_existing_sources` 过滤）/`storage_modules` 的方式，以及新测试目标链接 `storage_modules` + `GTest::gtest_main` 的注册写法；确认 `raft_core` 目标依赖保持不变（FR-012）
+- [x] T001 Create `specs/013-monitor-pg/baseline.md`: 记录现有 ViewNode 7 个 RPC 契约、旧副本列表 Manifest 语义、`ClusterConfig` 现有字段与生成入口、`view_node_app` / `storage_node_app` 启停方式、4 核构建/测试命令、`raft_core` 仅链接 `raft_proto` 的现状，以及“绝不改变”清单（FR-004, FR-012, SC-008）
+- [x] T002 [P] Confirm build and test wiring in `CMakeLists.txt` and `tests/CMakeLists.txt`: 明确新增源文件加入 `RAFT_008_PLANNED_CORE_SOURCES`（经 `raft_collect_existing_sources` 过滤）/`storage_modules` 的方式，以及新测试目标链接 `storage_modules` + `GTest::gtest_main` 的注册写法；确认 `raft_core` 目标依赖保持不变（FR-012）
 
 ---
 
@@ -44,8 +44,8 @@ description: "Task list for 013 Monitor & PG placement feature"
 
 **⚠️ CRITICAL**: No user story work can begin until this phase is complete
 
-- [ ] T003 Freeze and record contracts in `specs/013-monitor-pg/baseline.md`（契约节），对照 `spec.md` / `plan.md` / `research.md` / `contracts/`：确认 `StableHash64V1` = FNV-1a 64-bit 及 4 组测试向量、`PGID = H % pg_count`、`PGID -> GroupId{kGroupTypeData, pgid}` 唯一映射位置（`PgGroupHost::GroupIdForPg`）、PGMap 生成与默认规则、`map_epoch` 不变性、Leader hint 仅提示、同 incarnation term/sequence 单调与跨 incarnation 替换规则（FR-001~FR-003, FR-006, FR-007）
-- [ ] T004 Extend `proto/view.proto`: 在 `ViewNodeService` 追加 `GetLayout`、`GetPGRoute`、`ReportGroupStatus` 三个 RPC 与消息 `PgMemberInfo`、`PgLayoutMessage`、`PgLeaderHintMessage`、`GetLayoutRequest/Response`、`GetPGRouteRequest/Response`、`PgGroupRole`、`ReportGroupStatusRequest/Response`，字段与 `contracts/view-pg.proto.contract.md` 一致；既有 7 个 RPC 与所有既有消息字段一律不变（FR-004~FR-007, SC-003, SC-004）
+- [x] T003 Freeze and record contracts in `specs/013-monitor-pg/baseline.md`（契约节），对照 `spec.md` / `plan.md` / `research.md` / `contracts/`：确认 `StableHash64V1` = FNV-1a 64-bit 及 4 组测试向量、`PGID = H % pg_count`、`PGID -> GroupId{kGroupTypeData, pgid}` 唯一映射位置（`PgGroupHost::GroupIdForPg`）、PGMap 生成与默认规则、`map_epoch` 不变性、Leader hint 仅提示、同 incarnation term/sequence 单调与跨 incarnation 替换规则（FR-001~FR-003, FR-006, FR-007）
+- [x] T004 Extend `proto/view.proto`: 在 `ViewNodeService` 追加 `GetLayout`、`GetPGRoute`、`ReportGroupStatus` 三个 RPC 与消息 `PgMemberInfo`、`PgLayoutMessage`、`PgLeaderHintMessage`、`GetLayoutRequest/Response`、`GetPGRouteRequest/Response`、`PgGroupRole`、`ReportGroupStatusRequest/Response`，字段与 `contracts/view-pg.proto.contract.md` 一致；既有 7 个 RPC 与所有既有消息字段一律不变（FR-004~FR-007, SC-003, SC-004）
 
 **Checkpoint**: 契约与 proto 就绪 — US1–US4 可以开始。
 
@@ -59,12 +59,12 @@ description: "Task list for 013 Monitor & PG placement feature"
 
 ### Tests for User Story 1 ⚠️
 
-- [ ] T005 [US1] Create `tests/test_pg_layout.cpp` and register target `test_pg_layout` in `tests/CMakeLists.txt`: 覆盖哈希测试向量（`objA~1~0`/`objA~1~1`/`objA~1~2`/`objB~2~0` 在 `pg_count=4/8/16`、重复调用一致、空/非法 `ChunkID`、`pg_count=0` 拒绝）、确定性 PGMap（成员数 = `replica_count`、无重复、`raft_id/data_endpoint/raft_address` 合法、两次生成及 JSON 往返一致）、旧配置默认与非法校验（storage 不足、重复 `raft_id`/`node_id`、端口冲突）、`GroupId{kGroupTypeData, pgid}` 经 `GroupDirectoryName` 得到合法且互不相同的目录名（使用既有 `modules/raft/group/group_id.h`）（FR-001~FR-003, SC-001, SC-002）
+- [x] T005 [US1] Create `tests/test_pg_layout.cpp` and register target `test_pg_layout` in `tests/CMakeLists.txt`: 覆盖哈希测试向量（`objA~1~0`/`objA~1~1`/`objA~1~2`/`objB~2~0` 在 `pg_count=4/8/16`、重复调用一致、空/非法 `ChunkID`、`pg_count=0` 拒绝）、确定性 PGMap（成员数 = `replica_count`、无重复、`raft_id/data_endpoint/raft_address` 合法、两次生成及 JSON 往返一致）、旧配置默认与非法校验（storage 不足、重复 `raft_id`/`node_id`、端口冲突）、`GroupId{kGroupTypeData, pgid}` 经 `GroupDirectoryName` 得到合法且互不相同的目录名（使用既有 `modules/raft/group/group_id.h`）（FR-001~FR-003, SC-001, SC-002）
 
 ### Implementation for User Story 1
 
-- [ ] T006 [US1] Extend `modules/cluster/cluster_config.h` and `modules/cluster/cluster_config.cpp`: 新增 `PgRuntimeSection{pg_count, hash_version, map_epoch, data_raft_port_base}`（全可选，默认 `pg_count=1`、`hash_version=1`、`map_epoch=1`、`data_raft_port_base` 由生成器确定）；扩展 `GenerateDeterministicClusterConfig`（storage 节点按 `node_id` 字典序排序后轮转分配、稳定 `raft_id`、确定性 `raft_address`/端口）、`SerializeClusterConfigToJson`、`LoadClusterConfigFromJsonFile`（旧 JSON 走默认）、`ValidateClusterConfig`（`pg_count>0`、`hash_version==1`、`storage_nodes.size() >= replica_count`、`raft_id`/`node_id` 无重复、成员字段合法、端口不与 view/metadata/storage 冲突并给出 issue code）（FR-003, FR-011, FR-012, SC-002）
-- [ ] T007 [US1] Create `modules/cluster/pg_layout.h` and `modules/cluster/pg_layout.cpp`, and add them to `RAFT_008_PLANNED_CORE_SOURCES` in `CMakeLists.txt`: 实现 `kPgHashVersionV1`、`StableHash64V1`、`ComputePgId`（校验 ChunkID 与 `pg_count>0`）、`PgMemberConfig/PgGroupConfig/PgLayout`、`BuildFixedPgLayout(const ClusterConfig&, PgLayout*, std::string*)`；只依赖 `cluster_config` 与 `store/common/store_types.h` 的 ChunkID 校验规则，不 include `raft/*` 或 gRPC 头文件（FR-001~FR-003, FR-011, SC-001, SC-002）
+- [x] T006 [US1] Extend `modules/cluster/cluster_config.h` and `modules/cluster/cluster_config.cpp`: 新增 `PgRuntimeSection{pg_count, hash_version, map_epoch, data_raft_port_base}`（全可选，默认 `pg_count=1`、`hash_version=1`、`map_epoch=1`、`data_raft_port_base` 由生成器确定）；扩展 `GenerateDeterministicClusterConfig`（storage 节点按 `node_id` 字典序排序后轮转分配、稳定 `raft_id`、确定性 `raft_address`/端口）、`SerializeClusterConfigToJson`、`LoadClusterConfigFromJsonFile`（旧 JSON 走默认）、`ValidateClusterConfig`（`pg_count>0`、`hash_version==1`、`storage_nodes.size() >= replica_count`、`raft_id`/`node_id` 无重复、成员字段合法、端口不与 view/metadata/storage 冲突并给出 issue code）（FR-003, FR-011, FR-012, SC-002）
+- [x] T007 [US1] Create `modules/cluster/pg_layout.h` and `modules/cluster/pg_layout.cpp`, and add them to `RAFT_008_PLANNED_CORE_SOURCES` in `CMakeLists.txt`: 实现 `kPgHashVersionV1`、`StableHash64V1`、`ComputePgId`（校验 ChunkID 与 `pg_count>0`）、`PgMemberConfig/PgGroupConfig/PgLayout`、`BuildFixedPgLayout(const ClusterConfig&, PgLayout*, std::string*)`；只依赖 `cluster_config` 与 `store/common/store_types.h` 的 ChunkID 校验规则，不 include `raft/*` 或 gRPC 头文件（FR-001~FR-003, FR-011, SC-001, SC-002）
 
 **Checkpoint**: `test_pg_layout` 在 4 核下构建并通过；US1 独立可验收。
 

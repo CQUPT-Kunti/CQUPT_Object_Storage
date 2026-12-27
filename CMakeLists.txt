@@ -470,6 +470,7 @@ set(RAFT_STORAGE_MODULE_SOURCES
 # 这样当前不会因为规划路径尚未实现而导致 configure / build 失败。
 set(RAFT_008_PLANNED_CORE_SOURCES
   modules/cluster/cluster_config.cpp
+  modules/cluster/pg_layout.cpp
   modules/cluster/node_identity.cpp
   modules/view/view_registry.cpp
   modules/view/view_service_impl.cpp

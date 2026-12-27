@@ -14,6 +14,11 @@ service ViewNodeService {
   rpc GetClusterView(GetClusterViewRequest) returns (GetClusterViewResponse);
   rpc PullPeerViewSnapshot(PullPeerViewSnapshotRequest) returns (PullPeerViewSnapshotResponse);
   rpc PushPeerViewSnapshot(PushPeerViewSnapshotRequest) returns (PushPeerViewSnapshotResponse);
+
+  // 013: Monitor 固定 PG 布局、PG 路由与 Store 角色上报。
+  rpc GetLayout(GetLayoutRequest) returns (GetLayoutResponse);
+  rpc GetPGRoute(GetPGRouteRequest) returns (GetPGRouteResponse);
+  rpc ReportGroupStatus(ReportGroupStatusRequest) returns (ReportGroupStatusResponse);
 }
 
 enum ViewNodeStatusCode {
@@ -310,4 +315,78 @@ message PushPeerViewSnapshotResponse {
   uint32 stale_ignored_node_count = 5;
   uint32 conflict_node_count = 6;
   repeated ClusterViewWarning warnings = 7;
+}
+
+// 013 Monitor / PG 寻址契约。所有字段只表达观测事实，不改变 PGMap 或 Raft membership。
+message PgMemberInfo {
+  string store_id = 1;
+  int32 raft_id = 2;
+  string data_endpoint = 3;
+  string raft_address = 4;
+}
+
+message PgLayoutMessage {
+  string cluster_id = 1;
+  uint32 pg_count = 2;
+  uint32 hash_version = 3;
+  uint64 map_epoch = 4;
+}
+
+// Leader hint 仅作提示，Client 仍必须处理非 Leader 拒绝。
+message PgLeaderHintMessage {
+  string store_id = 1;
+  int32 raft_id = 2;
+  uint64 observed_term = 3;
+  uint64 observed_at_unix_ms = 4;
+}
+
+message GetLayoutRequest {
+  string request_id = 1;
+  string cluster_id = 2;
+}
+
+message GetLayoutResponse {
+  ViewNodeResponseSummary summary = 1;
+  PgLayoutMessage layout = 2;
+}
+
+message GetPGRouteRequest {
+  string request_id = 1;
+  string cluster_id = 2;
+  uint32 pg_id = 3;
+}
+
+// 是否存在 leader_hint 以 message 字段 presence 判定，不额外声明 bool 字段。
+message GetPGRouteResponse {
+  ViewNodeResponseSummary summary = 1;
+  uint64 map_epoch = 2;
+  repeated PgMemberInfo members = 3;
+  PgLeaderHintMessage leader_hint = 4;
+}
+
+enum PgGroupRole {
+  PG_GROUP_ROLE_UNSPECIFIED = 0;
+  PG_GROUP_ROLE_FOLLOWER = 1;
+  PG_GROUP_ROLE_CANDIDATE = 2;
+  PG_GROUP_ROLE_LEADER = 3;
+}
+
+message ReportGroupStatusRequest {
+  string request_id = 1;
+  string cluster_id = 2;
+  string store_id = 3;
+  int32 raft_id = 4;
+  string incarnation_id = 5;
+  uint64 sequence = 6;
+  uint32 pg_id = 7;
+  PgGroupRole role = 8;
+  uint64 term = 9;
+  string leader_store_id = 10;
+  int32 leader_raft_id = 11;
+  uint64 observed_at_unix_ms = 12;
+}
+
+// 接受 / stale / 拒绝统一由 summary.code 表达。
+message ReportGroupStatusResponse {
+  ViewNodeResponseSummary summary = 1;
 }

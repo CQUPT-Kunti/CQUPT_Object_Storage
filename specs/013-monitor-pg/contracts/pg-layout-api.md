@@ -79,7 +79,7 @@ PgLayoutStatus BuildFixedPgLayout(const ClusterConfig &config,
 | `objA~1~0` | 6772712052611240746 | 2 | 2 | 10 |
 | `objA~1~1` | 6772713152122868957 | 1 | 5 | 13 |
 | `objA~1~2` | 6772709853587984324 | 0 | 4 | 4 |
-| `objB~2~0` | 6273075155100141998 | 2 | 6 | 14 |
+| `objB~2~0` | 6273073155100141998 | 2 | 6 | 14 |
 
 ## 5. `ClusterConfig` 扩展契约
 

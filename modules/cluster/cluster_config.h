@@ -60,6 +60,9 @@ namespace clusterdemo
         kInvalidInitialMembership = 17,
         kIdentityConfigMismatch = 18,
         kUnsupportedDurabilityMode = 19,
+        kInsufficientStorageNodes = 20,
+        kInvalidPgRuntime = 21,
+        kPgRaftPortConflict = 22,
     };
 
     enum class ClusterConfigStatusCode : std::uint8_t
@@ -196,6 +199,8 @@ namespace clusterdemo
     {
         // 允许为空；StorageNode 首次启动时可通过 node.identity / 分配流程获得身份。
         std::optional<ClusterNodeId> node_id;
+        // 可选；缺省时 PG 布局按 node_id 排序下标分配 1..N。
+        std::optional<std::int32_t> raft_id;
         std::string endpoint;
         std::filesystem::path data_dir;
         std::uint64_t capacity_bytes{0};
@@ -209,6 +214,14 @@ namespace clusterdemo
         std::vector<std::int32_t> voter_raft_ids;
         std::vector<std::int32_t> learner_raft_ids;
         std::uint64_t membership_epoch{0};
+    };
+
+    struct PgRuntimeSection
+    {
+        std::optional<std::uint64_t> pg_count;
+        std::optional<std::uint32_t> hash_version;
+        std::optional<std::uint64_t> map_epoch;
+        std::optional<std::uint16_t> data_raft_port_base;
     };
 
     struct ClusterConfig
@@ -225,6 +238,7 @@ namespace clusterdemo
         StoreRuntimeSection store_runtime;
         ViewRuntimeSection view_runtime;
         RaftRuntimeSection raft_runtime;
+        PgRuntimeSection pg_runtime;
     };
 
     struct ClusterConfigValidationIssue
