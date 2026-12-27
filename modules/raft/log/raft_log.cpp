@@ -176,6 +176,7 @@ namespace raftdemo
     {
       last_applied_ = last_snapshot_index_;
     }
+    RecomputeEffectiveMembershipLocked();
     return true;
   }
 

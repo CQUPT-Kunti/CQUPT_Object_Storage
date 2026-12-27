@@ -9,9 +9,6 @@
 #include <map>
 #include <optional>
 #include <string>
-#include <string_view>
-#include <unordered_map>
-#include <vector>
 
 #include "raft/core/raft_node.h"
 
@@ -19,8 +16,6 @@ namespace raftdemo
 {
   namespace raft_internal
   {
-    inline constexpr const char *kInternalAtomicBatchPromotionCommandPrefix =
-        "__raft_internal_atomic_batch_promote_v1__";
     inline constexpr const char *kIdentityFileName = "node_identity.txt";
     inline constexpr const char *kStructuredIdentityFileName = "node.identity";
 
@@ -28,33 +23,13 @@ namespace raftdemo
                                             int multiplier);
     std::uint64_t SafeAddOne(std::uint64_t value);
     std::string NodeTag(int node_id);
-    std::string HexEncode(std::string_view value);
-    bool HexDecode(std::string_view encoded, std::string *value);
     std::string DefaultDataDir(int node_id);
     std::string DefaultSnapshotDir(int node_id);
     std::string Trim(std::string text);
     std::map<std::string, std::string> ReadIdentityFile(const std::filesystem::path &path);
 
-    std::size_t ComputeCommittedVoterQuorumSize(std::size_t voter_count);
-    std::vector<PeerConfig> BuildUniqueCommittedVoterPeers(const NodeConfig &config);
-    std::vector<int> BuildCommittedVoterIdsForLocalRole(
-        const NodeConfig &config,
-        RuntimeMembershipRole local_role_hint);
-    std::size_t CountCommittedVotersForLocalRole(
-        const NodeConfig &config,
-        RuntimeMembershipRole local_role_hint);
-    std::size_t ComputeCommittedVoterQuorumSize(const NodeConfig &config);
-    std::size_t CountReplicatedCommittedVoters(
-        const NodeConfig &config,
-        const std::unordered_map<int, std::uint64_t> &match_index_by_peer_id,
-        std::uint64_t log_index);
-
     std::optional<std::string> ValidateAddLearnerProposalRequest(
         const AddLearnerProposalRequest &request);
-    bool HasCommittedVoterRaftId(const NodeConfig &config,
-                                 std::int32_t candidate_raft_id);
-    RuntimeMembershipEntry MakeCommittedVoterRuntimeEntry(std::int32_t raft_id,
-                                                          std::string address);
     RuntimeMembershipRole ParseRuntimeMembershipRoleHint(
         const std::string &membership_state);
     const char *RuntimeMembershipRoleName(RuntimeMembershipRole role);

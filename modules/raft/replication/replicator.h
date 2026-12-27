@@ -13,19 +13,12 @@ namespace raftdemo
 
   class RaftNode;
 
-  enum class ReplicationTargetRole : std::uint8_t
-  {
-    kCommittedVoter = 0,
-    kLearner = 1,
-  };
-
   class Replicator
   {
   public:
-    Replicator(RaftNode &node, PeerConfig peer, ReplicationTargetRole target_role);
+    Replicator(RaftNode &node, PeerConfig peer);
 
     int PeerId() const;
-    ReplicationTargetRole TargetRole() const;
 
     // Replicate at most one batch to this follower. target_index == 0 means a
     // heartbeat/probe replication. When target_index > 0, the return value tells
@@ -56,7 +49,6 @@ namespace raftdemo
 
     RaftNode &node_;
     PeerConfig peer_;
-    ReplicationTargetRole target_role_{ReplicationTargetRole::kCommittedVoter};
     mutable std::mutex mu_;
 
     bool append_inflight_{false};

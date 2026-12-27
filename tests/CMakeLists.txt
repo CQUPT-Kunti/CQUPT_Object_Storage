@@ -1248,3 +1248,57 @@ gtest_discover_tests(test_raft_snapshot_stage6
   PROPERTIES
     LABELS "platform-neutral"
 )
+
+# =========================
+# Membership dynamic change test（阶段 7）：
+# 仅链接 raft_core，覆盖 AddNode/RemoveNode、Learner 追赶与重试、Joint Consensus 双多数派、
+# 成员配置持久化（重启不被旧 peers 覆盖）、快照传输同步成员视图、单变更互斥与非法请求拒绝。
+# =========================
+add_executable(test_raft_membership_stage7
+  test_raft_membership_stage7.cpp
+)
+
+target_link_libraries(test_raft_membership_stage7
+  PRIVATE
+    raft_core
+    GTest::gtest_main
+)
+
+target_include_directories(test_raft_membership_stage7
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+gtest_discover_tests(test_raft_membership_stage7
+  DISCOVERY_TIMEOUT 60
+  DISCOVERY_MODE PRE_TEST
+  PROPERTIES
+    LABELS "platform-neutral"
+)
+
+# =========================
+# Meta / Data mock assembly test（阶段 8）：
+# 仅链接 raft_core，MockMetadataStateMachine 与 MockDataStateMachine 复用同一套 Core，
+# 覆盖多 Group 隔离运行、各自快照格式与重启恢复、IRaftStorage 独立装配、Application 服务装配钩子。
+# =========================
+add_executable(test_raft_mock_meta_data
+  test_raft_mock_meta_data.cpp
+)
+
+target_link_libraries(test_raft_mock_meta_data
+  PRIVATE
+    raft_core
+    GTest::gtest_main
+)
+
+target_include_directories(test_raft_mock_meta_data
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+gtest_discover_tests(test_raft_mock_meta_data
+  DISCOVERY_TIMEOUT 60
+  DISCOVERY_MODE PRE_TEST
+  PROPERTIES
+    LABELS "platform-neutral"
+)

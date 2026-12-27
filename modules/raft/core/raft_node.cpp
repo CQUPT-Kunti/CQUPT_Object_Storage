@@ -70,7 +70,8 @@ namespace raftdemo
     replication_pool_ = std::make_unique<ThreadPool>(
         std::max<std::size_t>(4U, config_.peers.size() + 2U));
 
-    ValidateNodeIdentity();
+    const RuntimeMembershipRole local_role_hint = ValidateNodeIdentity();
+    InitMembershipConfig(local_role_hint);
 
     storage_ = CreateFileRaftStorage(config_.data_dir, config_.limits.wal_segment_bytes);
     snapshot_storage_ = CreateFileSnapshotStorage(snapshot_config_.snapshot_dir,
@@ -136,6 +137,8 @@ namespace raftdemo
       }
     }
 
+    RecomputeEffectiveMembershipLocked();
+
     if (commit_index_ > last_applied_)
     {
       ApplyResult replay_result = ApplyCommittedEntries();
@@ -186,11 +189,17 @@ namespace raftdemo
       ResetSnapshotTimerLocked();
     }
 
-    const std::size_t committed_voter_count =
-        CountCommittedVotersForLocalRole(config_, local_runtime_membership_role_hint_);
-    Log(NodeTag(config_.node_id), "started at ", config_.address, ", peers=", config_.peers.size(),
-        ", committed_voter_count=", committed_voter_count,
-        ", quorum=", ComputeCommittedVoterQuorumSize(committed_voter_count),
+    std::size_t committed_voter_count = 0;
+    std::size_t committed_learner_count = 0;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      committed_voter_count = membership_.voters.size();
+      committed_learner_count = membership_.learners.size();
+    }
+    Log(NodeTag(config_.node_id), "started at ", config_.address,
+        ", committed_voters=", committed_voter_count,
+        ", committed_learners=", committed_learner_count,
+        ", quorum=", committed_voter_count == 0 ? 0 : committed_voter_count / 2 + 1,
         ", data_dir=", config_.data_dir, ", snapshot_dir=", snapshot_config_.snapshot_dir);
   }
 
@@ -254,72 +263,6 @@ namespace raftdemo
     }
   }
 
-  void RaftNode::ValidateNodeIdentity()
-  {
-    std::error_code ec;
-    std::filesystem::create_directories(config_.data_dir, ec);
-    if (ec)
-    {
-      throw std::runtime_error("failed to create data directory " + config_.data_dir +
-                               ": " + ec.message());
-    }
-
-    const std::filesystem::path identity_path =
-        std::filesystem::path(config_.data_dir) / kIdentityFileName;
-    const std::filesystem::path structured_identity_path =
-        std::filesystem::path(config_.data_dir) / kStructuredIdentityFileName;
-
-    if (std::filesystem::exists(identity_path, ec))
-    {
-      const auto values = ReadIdentityFile(identity_path);
-      const auto node_id_it = values.find("node_id");
-      if (node_id_it == values.end())
-      {
-        throw std::runtime_error("identity file missing node_id: " + identity_path.string());
-      }
-
-      const int stored_node_id = std::stoi(node_id_it->second);
-      if (stored_node_id != config_.node_id)
-      {
-        throw std::runtime_error("data directory identity mismatch: data_dir=" + config_.data_dir +
-                                 ", expected node_id=" + std::to_string(config_.node_id) +
-                                 ", found node_id=" + std::to_string(stored_node_id));
-      }
-    }
-    else
-    {
-      std::ofstream out(identity_path, std::ios::trunc);
-      if (!out.is_open())
-      {
-        throw std::runtime_error("failed to create identity file: " + identity_path.string());
-      }
-
-      out << "node_id=" << config_.node_id << '\n';
-      out << "address=" << config_.address << '\n';
-      out.flush();
-      if (!out)
-      {
-        throw std::runtime_error("failed to write identity file: " + identity_path.string());
-      }
-    }
-
-    local_runtime_membership_role_hint_ = RuntimeMembershipRole::kVoter;
-    if (std::filesystem::exists(structured_identity_path, ec))
-    {
-      const auto values = ReadIdentityFile(structured_identity_path);
-      if (const auto membership_state_it = values.find("membership_state");
-          membership_state_it != values.end())
-      {
-        const auto parsed_role =
-            ParseRuntimeMembershipRoleHint(membership_state_it->second);
-        if (parsed_role != RuntimeMembershipRole::kUnknown)
-        {
-          local_runtime_membership_role_hint_ = parsed_role;
-        }
-      }
-    }
-  }
-
   bool RaftNode::IsRunning() const
   {
     return running_.load();
@@ -341,8 +284,9 @@ namespace raftdemo
     snapshot.last_log_index = LastLogIndexLocked();
     snapshot.snapshot_index = last_snapshot_index_;
 
-    snapshot.peers.reserve(config_.peers.size());
-    for (const auto &peer : config_.peers)
+    const auto peers = MembershipPeersLocked(false);
+    snapshot.peers.reserve(peers.size());
+    for (const auto &peer : peers)
     {
       PeerReplicationStatus peer_status;
       peer_status.peer_id = peer.node_id;
@@ -350,6 +294,10 @@ namespace raftdemo
       if (const auto match_it = match_index_.find(peer.node_id); match_it != match_index_.end())
       {
         peer_status.match_index = match_it->second;
+      }
+      else if (peer.node_id == config_.node_id)
+      {
+        peer_status.match_index = LastLogIndexLocked();
       }
       if (const auto next_it = next_index_.find(peer.node_id); next_it != next_index_.end())
       {

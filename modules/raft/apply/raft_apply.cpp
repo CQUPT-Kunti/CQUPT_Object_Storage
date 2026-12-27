@@ -95,7 +95,9 @@ namespace raftdemo
       }
       case LogEntryType::kMembership:
       {
-        result = ApplyAtomicBatchPromotionCommand(apply_index, payload);
+        std::string reason;
+        const bool ok = ApplyMembershipEntry(apply_index, payload, &reason);
+        result = {ok, ok ? "membership entry applied" : reason};
         if (result.Ok && state_machine != nullptr)
         {
           state_machine->OnInternalEntryApplied(apply_index, apply_term);

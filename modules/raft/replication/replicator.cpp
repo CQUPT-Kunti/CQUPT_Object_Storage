@@ -24,12 +24,9 @@ namespace raftdemo
     }
   } // namespace
 
-  Replicator::Replicator(RaftNode &node,
-                         PeerConfig peer,
-                         ReplicationTargetRole target_role)
+  Replicator::Replicator(RaftNode &node, PeerConfig peer)
       : node_(node),
         peer_(std::move(peer)),
-        target_role_(target_role),
         retry_backoff_(kInitialRetryBackoff)
   {
   }
@@ -37,11 +34,6 @@ namespace raftdemo
   int Replicator::PeerId() const
   {
     return peer_.node_id;
-  }
-
-  ReplicationTargetRole Replicator::TargetRole() const
-  {
-    return target_role_;
   }
 
   std::chrono::milliseconds Replicator::RetryDelay() const
@@ -308,7 +300,7 @@ namespace raftdemo
       // next_index 只增不减（除非确定冲突由拒绝路径回退），且始终位于 match 之后。
       next_index = std::max<std::uint64_t>(next_index, SafeAddOne(match_index));
 
-      if (target_role_ == ReplicationTargetRole::kCommittedVoter)
+      if (node_.IsVoterInEffectiveMembershipLocked(peer_.node_id))
       {
         const std::uint64_t old_commit_index = node_.commit_index_;
         node_.AdvanceCommitIndexUnlocked();

@@ -69,15 +69,15 @@ description: "Raft Core 10 阶段重构的有序实施任务"
 
 ## 阶段 7：Raft Membership 动态成员管理
 
-- [ ] T018 `AddNode / RemoveNode`、落后节点追赶、快照传输、成员配置持久化；采用 Joint Consensus 或等价安全协议，实现留在 Raft Core。依赖：T017。完成：变更期间不丢已提交数据，同一时刻只允许一个成员变更。需求：FR-011、SC-14。
-- [ ] T019 成员变更测试：新节点追赶到一致状态、变更中断/重试、旧配置不生效。依赖：T018。完成：测试覆盖并通过。需求：FR-011、SC-14。
+- [x] T018 `AddNode / RemoveNode`、落后节点追赶、快照传输、成员配置持久化；采用 Joint Consensus 或等价安全协议，实现留在 Raft Core。依赖：T017。完成：变更期间不丢已提交数据，同一时刻只允许一个成员变更。需求：FR-011、SC-14。
+- [x] T019 成员变更测试：新节点追赶到一致状态、变更中断/重试、旧配置不生效。依赖：T018。完成：测试覆盖并通过。需求：FR-011、SC-14。
 
 ---
 
 ## 阶段 8：Meta / Data 通用装配与接口验证
 
-- [ ] T020 `MockMetadataStateMachine` 与 `MockDataStateMachine` 共用同一套 Core，多 Group 隔离运行；本次不接真实 Metadata DB / ChunkStore。依赖：T014、T017。完成：同一 Core 实例化多个 Group 并隔离运行。需求：FR-016、SC-15。
-- [ ] T021 接口验证：`IStateMachine` / `IRaftStorage` / 快照 / Application 装配接口可用，新增业务不改 Core。依赖：T020。完成：新增 Mock 业务只需实现接口与装配。需求：FR-016、SC-15。
+- [x] T020 `MockMetadataStateMachine` 与 `MockDataStateMachine` 共用同一套 Core，多 Group 隔离运行；本次不接真实 Metadata DB / ChunkStore。依赖：T014、T017。完成：同一 Core 实例化多个 Group 并隔离运行。需求：FR-016、SC-15。
+- [x] T021 接口验证：`IStateMachine` / `IRaftStorage` / 快照 / Application 装配接口可用，新增业务不改 Core。依赖：T020。完成：新增 Mock 业务只需实现接口与装配。需求：FR-016、SC-15。
 
 ---
 

@@ -127,18 +127,16 @@ namespace raftdemo
     {
       return config_.address;
     }
-    for (const auto &peer : config_.peers)
+    for (const auto *members : {&effective_membership_.voters,
+                                &effective_membership_.learners,
+                                &effective_membership_.next_voters})
     {
-      if (peer.node_id == node_id)
+      for (const auto &member : *members)
       {
-        return peer.address;
-      }
-    }
-    for (const auto &pending_proposal : pending_add_learner_proposals_)
-    {
-      if (pending_proposal.candidate_raft_id == node_id)
-      {
-        return pending_proposal.candidate_raft_address;
+        if (member.node_id == node_id)
+        {
+          return member.address;
+        }
       }
     }
     return "";

@@ -79,20 +79,12 @@ namespace raftdemo
   {
     std::int32_t raft_id{0};
     std::string address;
-    RuntimeMembershipRole role{RuntimeMembershipRole::kUnknown};
-    bool committed{false};
-    bool pending{false};
     std::uint64_t match_index{0};
     std::uint64_t next_index{0};
     std::uint64_t last_snapshot_index{0};
-    std::uint64_t last_snapshot_term{0};
     std::uint64_t last_applied_index{0};
     std::uint64_t observed_last_log_index{0};
     std::string canonical_node_id;
-    std::string candidate_incarnation_id;
-    std::uint64_t candidate_sequence{0};
-    std::uint64_t persistent_generation{0};
-    std::string data_dir_fingerprint;
   };
 
   struct RuntimeMembershipSummary
@@ -101,7 +93,6 @@ namespace raftdemo
     std::uint64_t committed_term{0};
     std::vector<int> voter_ids;
     std::vector<int> learner_ids;
-    std::vector<RuntimeMembershipEntry> voter_entries;
     std::vector<RuntimeMembershipEntry> learner_entries;
     std::size_t voter_count{0};
     std::size_t learner_count{0};
@@ -120,6 +111,44 @@ namespace raftdemo
     std::size_t learner_count{0};
     std::size_t quorum_size{0};
     CommittedMembershipRole local_role{CommittedMembershipRole::kUnknown};
+  };
+
+  // Raft Core 的成员配置：joint 阶段 voters=旧配置、next_voters=新配置，
+  // 提交与选举必须同时获得两者多数派；稳定阶段 next_voters 为空。
+  struct MembershipConfig
+  {
+    std::vector<PeerConfig> voters;
+    std::vector<PeerConfig> learners;
+    std::vector<PeerConfig> next_voters;
+    std::uint64_t config_index{0};
+
+    [[nodiscard]] bool Joint() const { return !next_voters.empty(); }
+  };
+
+  enum class MembershipChangeStatus : std::uint8_t
+  {
+    kOk = 0,
+    kDuplicate = 1,
+    kPending = 2,
+    kRejected = 3,
+    kNotLeader = 4,
+    kNodeStopping = 5,
+    kInvalidArgument = 6,
+  };
+
+  struct MembershipChangeResult
+  {
+    MembershipChangeStatus status{MembershipChangeStatus::kRejected};
+    int leader_id{-1};
+    std::uint64_t term{0};
+    std::uint64_t config_index{0};
+    std::string message;
+
+    [[nodiscard]] bool ok() const
+    {
+      return status == MembershipChangeStatus::kOk ||
+             status == MembershipChangeStatus::kDuplicate;
+    }
   };
 
   enum class AddLearnerProposalStatus : std::uint8_t
@@ -193,20 +222,18 @@ namespace raftdemo
     // 注册快照数据格式校验器；由应用装配层提供具体业务格式校验，Core 默认不做格式假设。
     void SetSnapshotFormatValidator(SnapshotFormatValidator validator);
     NodeStatusSnapshot GetStatusSnapshot() const;
-    // 运行时 membership 诊断接口：显式区分 committed voters 与 runtime learners。
-    // 当前阶段它不会改变 quorum/election/commit，只暴露运行时边界供后续
-    // learner catch-up / promote 安全实现复用。
+    // 运行时 membership 诊断接口：显式区分 committed voters 与 learners。
     RuntimeMembershipSummary GetRuntimeMembershipSummary() const;
     // 只读诊断接口：返回当前已提交 membership / quorum 摘要，不提供任何可变入口。
     CommittedMembershipQuorumSummary GetCommittedMembershipQuorumSummary() const;
-    // AddLearner proposal path 目前只提供 leader admission / duplicate /
-    // pending-conflict 边界。它不会直接修改 voter set，也不会伪造 committed
-    // membership 成功；后续真实 membership log proposal/catch-up/promote
-    // 需要在此边界之上继续实现。
+    // 动态成员管理：AddNode 先把节点加入 Learner 并等待日志/快照追赶，再通过
+    // Joint Consensus 提升为 Voter；RemoveNode 通过 Joint Consensus 安全移除成员。
+    // 同一时刻只允许一个成员变更进行中。
+    MembershipChangeResult AddNode(int node_id, const std::string &address);
+    MembershipChangeResult RemoveNode(int node_id);
+    // 兼容 Metadata Join 通路：admission 只提交 Learner 配置，promotion 走 Joint Consensus。
     AddLearnerProposalResult ProposeAddLearner(
         const AddLearnerProposalRequest &request);
-    // 显式 batch promote 路由边界：只允许 leader 在现有 pending learners 上
-    // 触发原子 batch promote；真实 committed membership 仍只来自内部原子日志。
     AddLearnerProposalResult PromoteReadyLearnerBatch(
         const AddLearnerProposalRequest &request);
     bool IsRunning() const;
@@ -234,26 +261,6 @@ namespace raftdemo
       std::shared_ptr<grpc::Channel> channel;
       std::unique_ptr<raft::RaftService::Stub> stub;
       std::mutex mu;
-    };
-
-    struct PendingAddLearnerProposal
-    {
-      std::string cluster_id;
-      std::string node_id;
-      std::int32_t candidate_raft_id{0};
-      std::string candidate_client_address;
-      std::string candidate_raft_address;
-      std::string candidate_incarnation_id;
-      std::uint64_t candidate_sequence{0};
-      std::uint64_t persistent_generation{0};
-      std::string data_dir_fingerprint;
-      std::uint64_t accepted_membership_epoch{0};
-    };
-
-    struct AtomicBatchPromotionTarget
-    {
-      std::int32_t raft_id{0};
-      std::string address;
     };
 
     struct ReplicationWorkerState
@@ -340,36 +347,33 @@ namespace raftdemo
     bool PersistLogTruncateLocked(std::uint64_t first_invalid_index, std::string *reason);
     bool PersistSnapshotCompactedLocked(std::uint64_t snapshot_index, std::string *reason);
     bool ProposeNoOpEntry();
-    bool IsAtomicBatchPromotionCommand(const std::string &command_data) const;
-    ApplyResult ApplyAtomicBatchPromotionCommand(
-        std::uint64_t apply_index,
-        const std::vector<std::uint8_t> &payload);
-    std::string BuildAtomicBatchPromotionCommandLocked(
-        const std::vector<AtomicBatchPromotionTarget> &targets) const;
-    bool ParseAtomicBatchPromotionCommand(
-        const std::string &command_data,
-        std::vector<AtomicBatchPromotionTarget> *targets,
-        std::string *reason) const;
-    std::size_t CommittedVoterCountLocked() const;
-    std::optional<std::string> ValidateTargetCommittedVoterCountLocked(
-        std::size_t target_voter_count) const;
-    std::optional<std::string> ValidateAtomicBatchPromotionTargetsLocked(
-        const std::vector<AtomicBatchPromotionTarget> &targets) const;
-    std::optional<std::uint64_t> PrepareAtomicBatchPromotionLogIndexLocked(
-        const std::vector<AtomicBatchPromotionTarget> &targets);
-    bool IsPendingLearnerReadyForPromotionLocked(
-        const PendingAddLearnerProposal &proposal) const;
-    std::vector<AtomicBatchPromotionTarget>
-    CollectAtomicBatchPromotionTargetsLocked() const;
+    void InitMembershipConfig(RuntimeMembershipRole local_role_hint);
+    bool LoadMembershipConfigFile(std::string *reason);
+    bool PersistMembershipConfigLocked(std::string *reason);
+    void RecomputeEffectiveMembershipLocked();
+    bool IsLocalVoterLocked() const;
+    bool IsVoterInEffectiveMembershipLocked(int node_id) const;
+    bool HasReplicationQuorumLocked(std::uint64_t log_index) const;
+    bool HasVoteQuorumLocked(const std::vector<int> &granted_ids) const;
+    std::vector<PeerConfig> MembershipPeersLocked(bool voters_only) const;
+    std::uint64_t AppendMembershipConfigLocked(const MembershipConfig &config);
+    bool CommitMembershipEntryInternal(std::uint64_t log_index,
+                                       MembershipChangeResult *result);
+    bool FinalizeJointMembership(MembershipChangeResult *result);
+    void CompleteMembershipChangeAfterLeaderChange();
+    bool ApplyMembershipEntry(std::uint64_t index,
+                              const std::vector<std::uint8_t> &payload,
+                              std::string *reason);
+    std::string EncodeMembershipForSnapshotLocked(std::uint64_t snapshot_index) const;
+    bool ParseMembershipSnapshotConfig(const std::string &bytes,
+                                       std::uint64_t snapshot_index,
+                                       MembershipConfig *config,
+                                       std::string *reason) const;
+    bool AdoptMembershipSnapshotConfigLocked(const MembershipConfig &config,
+                                             std::string *reason);
     std::string AddressForNodeLocked(int node_id) const;
     void EnsurePeerClientLocked(const PeerConfig &peer);
-    std::vector<PeerConfig> LearnerReplicationPeersLocked() const;
-    void InitializePendingLearnerReplicationStateLocked(
-        const PendingAddLearnerProposal &proposal);
-    void ResetPendingLearnerReplicationStateLocked(std::int32_t learner_raft_id);
-    void ResetAllPendingLearnerReplicationStateLocked();
-    RuntimeMembershipSummary BuildRuntimeMembershipSummaryLocked() const;
-    void ValidateNodeIdentity();
+    RuntimeMembershipRole ValidateNodeIdentity();
 
     void StartSnapshotWorker();
     void StopSnapshotWorker();
@@ -419,8 +423,12 @@ namespace raftdemo
     std::unique_ptr<grpc::Server> server_;
 
     std::mutex apply_mu_;
-    std::vector<PendingAddLearnerProposal> pending_add_learner_proposals_;
-    std::optional<std::uint64_t> inflight_atomic_batch_promotion_log_index_;
+    // committed membership 为已应用并持久化的配置；effective 为日志中的最新配置
+    // （可能包含未提交的成员条目），用于提交与选举的 quorum 判定。
+    MembershipConfig membership_;
+    MembershipConfig effective_membership_;
+    std::uint64_t effective_membership_index_{0};
+    bool membership_change_in_progress_{false};
     std::unique_ptr<IStateMachine> state_machine_;
     std::unique_ptr<IRaftStorage> storage_;
     std::unique_ptr<ISnapshotStorage> snapshot_storage_;
@@ -433,8 +441,6 @@ namespace raftdemo
     bool snapshot_in_progress_{false};
     std::uint64_t pending_snapshot_index_{0};
     std::uint64_t pending_snapshot_term_{0};
-    RuntimeMembershipRole local_runtime_membership_role_hint_{
-        RuntimeMembershipRole::kUnknown};
   };
 
 } // namespace raftdemo

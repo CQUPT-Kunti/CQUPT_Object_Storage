@@ -36,18 +36,8 @@ namespace raftdemo
       return it->second.get();
     }
 
-    const bool is_pending_learner =
-        std::any_of(pending_add_learner_proposals_.begin(),
-                    pending_add_learner_proposals_.end(),
-                    [&peer](const PendingAddLearnerProposal &proposal)
-                    {
-                      return proposal.candidate_raft_id == peer.node_id &&
-                             proposal.candidate_raft_address == peer.address;
-                    });
-    const auto target_role = is_pending_learner
-                                 ? ReplicationTargetRole::kLearner
-                                 : ReplicationTargetRole::kCommittedVoter;
-    auto replicator = std::make_unique<Replicator>(*this, peer, target_role);
+    EnsurePeerClientLocked(peer);
+    auto replicator = std::make_unique<Replicator>(*this, peer);
     Replicator *raw = replicator.get();
     replicators_.emplace(peer.node_id, std::move(replicator));
     return raw;
@@ -61,18 +51,7 @@ namespace raftdemo
       return;
     }
 
-    std::vector<PeerConfig> peers = BuildUniqueCommittedVoterPeers(config_);
-    const auto learner_peers = LearnerReplicationPeersLocked();
-    for (const auto &learner_peer : learner_peers)
-    {
-      if (std::none_of(peers.begin(), peers.end(),
-                       [&learner_peer](const PeerConfig &peer)
-                       { return peer.node_id == learner_peer.node_id; }))
-      {
-        peers.push_back(learner_peer);
-      }
-    }
-
+    const std::vector<PeerConfig> peers = MembershipPeersLocked(false);
     for (const auto &peer : peers)
     {
       auto &state = replication_workers_[peer.node_id];
@@ -430,6 +409,12 @@ namespace raftdemo
       }
     }
 
+    if (log_changed)
+    {
+      // 成员配置条目随日志生效：重新计算 effective membership 供后续投票/复制判定。
+      RecomputeEffectiveMembershipLocked();
+    }
+
     if (request.leader_commit() > commit_index_)
     {
       const std::uint64_t new_commit =
@@ -497,8 +482,7 @@ namespace raftdemo
     }
 
     const std::uint64_t term = current_term_;
-    const std::size_t majority = ComputeCommittedVoterQuorumSize(config_);
-    if (majority <= 1)
+    if (HasReplicationQuorumLocked(log_index))
     {
       return ReplicationOutcome::kReplicated;
     }
@@ -514,7 +498,7 @@ namespace raftdemo
         return log_index <= last_snapshot_index_ ? ReplicationOutcome::kReplicated
                                                  : ReplicationOutcome::kLogUnavailable;
       }
-      if (CountReplicatedCommittedVoters(config_, match_index_, log_index) >= majority)
+      if (HasReplicationQuorumLocked(log_index))
       {
         return ReplicationOutcome::kReplicated;
       }
@@ -550,8 +534,6 @@ namespace raftdemo
       return;
     }
 
-    const auto committed_voter_peers = BuildUniqueCommittedVoterPeers(config_);
-    const std::size_t majority = ComputeCommittedVoterQuorumSize(config_);
     const std::uint64_t last_index = LastLogIndexLocked();
 
     for (std::uint64_t index = last_index; index > commit_index_; --index)
@@ -567,17 +549,7 @@ namespace raftdemo
         continue;
       }
 
-      std::size_t replicated_count = 1;
-      for (const auto &peer : committed_voter_peers)
-      {
-        const auto it = match_index_.find(peer.node_id);
-        if (it != match_index_.end() && it->second >= index)
-        {
-          ++replicated_count;
-        }
-      }
-
-      if (replicated_count >= majority)
+      if (HasReplicationQuorumLocked(index))
       {
         const std::uint64_t old_commit_index = commit_index_;
         commit_index_ = index;

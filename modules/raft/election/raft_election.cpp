@@ -130,7 +130,8 @@ namespace raftdemo
     std::uint64_t last_log_index = 0;
     std::uint64_t last_log_term = 0;
     std::vector<PeerConfig> peers;
-    int quorum = 0;
+    auto granted_ids = std::make_shared<std::vector<int>>();
+    bool won_immediately = false;
 
     {
       std::lock_guard<std::mutex> lk(mu_);
@@ -139,14 +140,11 @@ namespace raftdemo
         return;
       }
 
-      const RuntimeMembershipSummary runtime_membership =
-          BuildRuntimeMembershipSummaryLocked();
-      if (runtime_membership.local_role != RuntimeMembershipRole::kVoter)
+      if (!IsLocalVoterLocked())
       {
         ResetElectionTimerLocked();
         Log(NodeTag(config_.node_id),
-            "skip election because local runtime membership is non-voter, role=",
-            RuntimeMembershipRoleName(runtime_membership.local_role));
+            "skip election because local node is not a voter in effective membership");
         return;
       }
 
@@ -175,35 +173,28 @@ namespace raftdemo
       term = current_term_;
       last_log_index = LastLogIndexLocked();
       last_log_term = LastLogTermLocked();
-      peers.reserve(runtime_membership.voter_entries.size());
-      for (const auto &entry : runtime_membership.voter_entries)
-      {
-        if (entry.raft_id == config_.node_id)
-        {
-          continue;
-        }
-        peers.push_back(PeerConfig{entry.raft_id, entry.address});
-      }
-      quorum = static_cast<int>(runtime_membership.committed_voter_quorum_size);
+      peers = MembershipPeersLocked(true);
+      granted_ids->push_back(config_.node_id);
+      won_immediately = HasVoteQuorumLocked(*granted_ids);
 
       ResetElectionTimerLocked();
       Log(NodeTag(config_.node_id), "start election, term=", term,
-          ", last_log_index=", last_log_index, ", last_log_term=", last_log_term);
+          ", last_log_index=", last_log_index, ", last_log_term=", last_log_term,
+          ", voters=", peers.size());
     }
 
-    auto votes = std::make_shared<std::atomic<int>>(1);
-    auto won = std::make_shared<std::atomic<bool>>(false);
-    auto weak = weak_from_this();
-
-    if (quorum <= 1)
+    if (won_immediately)
     {
       OnElectionWon(term);
       return;
     }
 
+    auto won = std::make_shared<std::atomic<bool>>(false);
+    auto weak = weak_from_this();
+
     for (const auto &peer : peers)
     {
-      rpc_pool_.Submit([weak, peer, term, last_log_index, last_log_term, votes, won, quorum]
+      rpc_pool_.Submit([weak, peer, term, last_log_index, last_log_term, granted_ids, won]
                        {
       auto self = weak.lock();
       if (!self || !self->running_.load()) {
@@ -221,6 +212,7 @@ namespace raftdemo
         return;
       }
 
+      bool become_leader = false;
       {
         std::lock_guard<std::mutex> lk(self->mu_);
         if (!self->running_.load()) {
@@ -234,14 +226,19 @@ namespace raftdemo
         if (self->role_ != Role::kCandidate || self->current_term_ != term) {
           return;
         }
+        if (!response->vote_granted()) {
+          return;
+        }
+        if (std::find(granted_ids->begin(), granted_ids->end(), peer.node_id) ==
+            granted_ids->end()) {
+          granted_ids->push_back(peer.node_id);
+        }
+        if (!won->load() && self->HasVoteQuorumLocked(*granted_ids) &&
+            !won->exchange(true)) {
+          become_leader = true;
+        }
       }
-
-      if (!response->vote_granted()) {
-        return;
-      }
-
-      const int total = votes->fetch_add(1) + 1;
-      if (total >= quorum && !won->exchange(true)) {
+      if (become_leader) {
         self->OnElectionWon(term);
       } });
     }
@@ -256,13 +253,10 @@ namespace raftdemo
         return;
       }
 
-      const RuntimeMembershipSummary runtime_membership =
-          BuildRuntimeMembershipSummaryLocked();
-      if (runtime_membership.local_role != RuntimeMembershipRole::kVoter)
+      if (!IsLocalVoterLocked())
       {
         Log(NodeTag(config_.node_id),
-            "reject leadership transition because local runtime membership is non-voter, role=",
-            RuntimeMembershipRoleName(runtime_membership.local_role));
+            "reject leadership transition because local node is no longer a voter");
         return;
       }
 
@@ -270,6 +264,7 @@ namespace raftdemo
       Log(NodeTag(config_.node_id), "won election, become leader, term=", current_term_);
     }
 
+    CompleteMembershipChangeAfterLeaderChange();
     if (!ProposeNoOpEntry())
     {
       Log(NodeTag(config_.node_id), "leader no-op append/replication did not complete");
@@ -315,13 +310,6 @@ namespace raftdemo
       heartbeat_timer_id_.reset();
     }
 
-    if (role_ != Role::kLeader)
-    {
-      ResetAllPendingLearnerReplicationStateLocked();
-      pending_add_learner_proposals_.clear();
-      inflight_atomic_batch_promotion_log_index_.reset();
-    }
-
     ResetElectionTimerLocked();
 
     bool persist_ok = true;
@@ -352,14 +340,11 @@ namespace raftdemo
     CancelElectionTimerLocked();
 
     const auto last_log_index = LastLogIndexLocked();
-    ResetAllPendingLearnerReplicationStateLocked();
-    pending_add_learner_proposals_.clear();
-    inflight_atomic_batch_promotion_log_index_.reset();
     next_index_.clear();
     match_index_.clear();
     match_index_[config_.node_id] = last_log_index;
     next_index_[config_.node_id] = SafeAddOne(last_log_index);
-    for (const auto &peer : config_.peers)
+    for (const auto &peer : MembershipPeersLocked(false))
     {
       next_index_[peer.node_id] = SafeAddOne(last_log_index);
       match_index_[peer.node_id] = 0;
@@ -401,16 +386,20 @@ namespace raftdemo
       }
     }
 
-    const RuntimeMembershipSummary runtime_membership =
-        BuildRuntimeMembershipSummaryLocked();
-    if (runtime_membership.local_role != RuntimeMembershipRole::kVoter)
+    if (!IsLocalVoterLocked())
     {
       response->set_term(current_term_);
       Log(NodeTag(config_.node_id),
-          "reject vote request because local runtime membership is non-voter, role=",
-          RuntimeMembershipRoleName(runtime_membership.local_role),
-          ", candidate=", request.candidate_id(),
-          ", term=", request.term());
+          "reject vote request because local node is not a voter, candidate=",
+          request.candidate_id(), ", term=", request.term());
+      return;
+    }
+    if (!IsVoterInEffectiveMembershipLocked(request.candidate_id()))
+    {
+      response->set_term(current_term_);
+      Log(NodeTag(config_.node_id),
+          "reject vote request because candidate is not a voter in effective membership, candidate=",
+          request.candidate_id(), ", term=", request.term());
       return;
     }
 

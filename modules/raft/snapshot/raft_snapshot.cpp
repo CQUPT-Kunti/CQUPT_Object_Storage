@@ -216,6 +216,7 @@ namespace raftdemo
 
     SnapshotMeta meta;
     std::string error;
+    std::string membership_config;
     {
       std::lock_guard<std::mutex> lk(mu_);
       if (!running_.load() || role_ != Role::kLeader || current_term_ != term)
@@ -224,6 +225,7 @@ namespace raftdemo
       }
       meta.last_included_index = last_snapshot_index_;
       meta.last_included_term = last_snapshot_term_;
+      membership_config = EncodeMembershipForSnapshotLocked(meta.last_included_index);
     }
 
     if (snapshot_storage_ == nullptr || meta.last_included_index == 0)
@@ -284,6 +286,7 @@ namespace raftdemo
     request.set_last_included_index(meta.last_included_index);
     request.set_last_included_term(meta.last_included_term);
     request.set_snapshot_data(snapshot_data);
+    request.set_membership_config(membership_config);
 
     auto response = InstallSnapshotRpc(peer_id, request);
     if (!response.has_value())
@@ -361,6 +364,21 @@ namespace raftdemo
     {
       response->set_message("snapshot is disabled");
       return;
+    }
+
+    std::optional<MembershipConfig> snapshot_membership;
+    if (!request.membership_config().empty())
+    {
+      MembershipConfig parsed;
+      std::string membership_error;
+      if (!ParseMembershipSnapshotConfig(request.membership_config(),
+                                          request.last_included_index(),
+                                          &parsed, &membership_error))
+      {
+        response->set_message("invalid snapshot membership config: " + membership_error);
+        return;
+      }
+      snapshot_membership = std::move(parsed);
     }
 
     {
@@ -546,7 +564,17 @@ namespace raftdemo
               {
                 state_error = "compact log prefix after snapshot failed: " + compact_error;
               }
-              else
+              else if (snapshot_membership.has_value())
+              {
+                std::string membership_error;
+                if (!AdoptMembershipSnapshotConfigLocked(*snapshot_membership,
+                                                         &membership_error))
+                {
+                  state_error = "adopt snapshot membership config failed: " + membership_error;
+                }
+              }
+
+              if (state_error.empty())
               {
                 adopted_state = true;
                 storage_->SetSnapshotSafeIndex(boundary->index);
