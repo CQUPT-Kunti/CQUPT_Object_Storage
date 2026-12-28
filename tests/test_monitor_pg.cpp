@@ -1,15 +1,28 @@
 #include <gtest/gtest.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include <grpcpp/grpcpp.h>
 
 #include "cluster/pg_layout.h"
+#include "raft/group/group_id.h"
+#include "store/raft/pg_group_host.h"
+#include "store/raft/pg_placeholder_state_machine.h"
 #include "view/pg_directory.h"
 #include "view/view_client.h"
 #include "view/view_registry.h"
@@ -553,5 +566,603 @@ namespace
             << cluster_view.result.summary.message;
         EXPECT_EQ(cluster_view.result.summary.status,
                   ViewRegistryStatusCode::kOk);
+    }
+
+    // ---------------- Store group integration helpers ----------------
+
+    std::vector<int> ReserveLoopbackPorts(const std::size_t count)
+    {
+        std::vector<int> fds;
+        std::vector<int> ports;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+            if (fd < 0)
+            {
+                break;
+            }
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_port = 0;
+            socklen_t length = sizeof(address);
+            if (::bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0 ||
+                ::getsockname(fd, reinterpret_cast<sockaddr *>(&address), &length) != 0)
+            {
+                ::close(fd);
+                break;
+            }
+            fds.push_back(fd);
+            ports.push_back(ntohs(address.sin_port));
+        }
+        for (const int fd : fds)
+        {
+            ::close(fd);
+        }
+        return ports;
+    }
+
+    std::string MakeTempDir(const std::string &name)
+    {
+        static std::atomic<std::uint64_t> sequence{0};
+        const auto stamp =
+            std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto dir =
+            std::filesystem::temp_directory_path() /
+            ("cqupt_monitor_pg_" + name + "_" + std::to_string(stamp) + "_" +
+             std::to_string(sequence.fetch_add(1)));
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+        return dir.string();
+    }
+
+    template <typename Predicate>
+    bool WaitUntil(Predicate predicate, const std::chrono::milliseconds timeout)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            if (predicate())
+            {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return predicate();
+    }
+
+    clusterdemo::PgLayout MakeLoopbackLayout()
+    {
+        const std::size_t expected_ports =
+            static_cast<std::size_t>(kPgCount) * kReplicaCount;
+        const auto ports = ReserveLoopbackPorts(expected_ports);
+        clusterdemo::PgLayout layout;
+        if (ports.size() != expected_ports)
+        {
+            return layout;
+        }
+        layout.cluster_id = kClusterId;
+        layout.map_epoch = kMapEpoch;
+        layout.pg_count = kPgCount;
+        layout.hash_version = clusterdemo::kPgHashVersionV1;
+        for (std::uint32_t pg_id = 0; pg_id < kPgCount; ++pg_id)
+        {
+            clusterdemo::PgGroupConfig group;
+            group.pg_id = pg_id;
+            for (std::uint32_t j = 0; j < kReplicaCount; ++j)
+            {
+                const std::uint32_t store_index = (pg_id + j) % kReplicaCount;
+                group.members.push_back(clusterdemo::PgMemberConfig{
+                    .store_id = "store-" + std::to_string(store_index),
+                    .raft_id = static_cast<std::int32_t>(store_index + 1U),
+                    .data_endpoint =
+                        "127.0.0.1:" + std::to_string(11000 + store_index),
+                    .raft_address =
+                        "127.0.0.1:" +
+                        std::to_string(ports[static_cast<std::size_t>(pg_id) *
+                                                 kReplicaCount +
+                                             store_index])});
+            }
+            layout.groups.push_back(std::move(group));
+        }
+        return layout;
+    }
+
+    std::int32_t FindLocalRaftId(const clusterdemo::PgLayout &layout,
+                                 const std::string &store_id)
+    {
+        for (const auto &group : layout.groups)
+        {
+            for (const auto &member : group.members)
+            {
+                if (member.store_id == store_id)
+                {
+                    return member.raft_id;
+                }
+            }
+        }
+        return 0;
+    }
+
+    std::string FindLeaderStoreId(const clusterdemo::PgLayout &layout,
+                                  const std::uint32_t pg_id,
+                                  const std::int32_t leader_id)
+    {
+        for (const auto &group : layout.groups)
+        {
+            if (group.pg_id != pg_id)
+            {
+                continue;
+            }
+            for (const auto &member : group.members)
+            {
+                if (member.raft_id == leader_id)
+                {
+                    return member.store_id;
+                }
+            }
+            break;
+        }
+        return {};
+    }
+
+    viewdemo::PgGroupRole ToClientPgRole(const std::string &role)
+    {
+        if (role == "Leader")
+        {
+            return viewdemo::PgGroupRole::kLeader;
+        }
+        if (role == "Candidate")
+        {
+            return viewdemo::PgGroupRole::kCandidate;
+        }
+        if (role == "Follower")
+        {
+            return viewdemo::PgGroupRole::kFollower;
+        }
+        return viewdemo::PgGroupRole::kUnspecified;
+    }
+
+    std::string DiagnosticsMessage(
+        const std::vector<storedemo::GroupHostDiagnostic> &diagnostics)
+    {
+        std::string message;
+        for (const auto &diagnostic : diagnostics)
+        {
+            if (!message.empty())
+            {
+                message += "; ";
+            }
+            message += "pg_id=" + std::to_string(diagnostic.pg_id) +
+                       " phase=" + diagnostic.phase + ": " + diagnostic.message;
+        }
+        return message;
+    }
+
+    struct LeaderPick
+    {
+        std::size_t host_index{0};
+        std::string store_id;
+        std::int32_t raft_id{0};
+        std::uint64_t term{0};
+    };
+
+    std::optional<LeaderPick> FindUniqueLeader(
+        const clusterdemo::PgLayout &layout,
+        const std::vector<std::unique_ptr<storedemo::PgGroupHost>> &hosts,
+        const std::uint32_t pg_id,
+        const std::uint64_t min_term = 0)
+    {
+        std::optional<LeaderPick> leader;
+        for (std::size_t host_index = 0; host_index < hosts.size(); ++host_index)
+        {
+            if (hosts[host_index] == nullptr)
+            {
+                continue;
+            }
+            const std::string store_id = "store-" + std::to_string(host_index);
+            for (const auto &status : hosts[host_index]->LocalStatuses())
+            {
+                if (status.pg_id != pg_id || status.role != "Leader" ||
+                    status.term < min_term)
+                {
+                    continue;
+                }
+                if (leader.has_value())
+                {
+                    return std::nullopt;
+                }
+                leader = LeaderPick{host_index,
+                                    store_id,
+                                    FindLocalRaftId(layout, store_id),
+                                    status.term};
+            }
+        }
+        return leader;
+    }
+
+    void ReportAllHostStatuses(
+        ViewNodeClient &client,
+        const clusterdemo::PgLayout &layout,
+        const std::vector<std::unique_ptr<storedemo::PgGroupHost>> &hosts,
+        std::vector<std::uint64_t> *sequences,
+        const std::string &incarnation_prefix)
+    {
+        for (std::size_t host_index = 0; host_index < hosts.size(); ++host_index)
+        {
+            if (hosts[host_index] == nullptr)
+            {
+                continue;
+            }
+            const std::string store_id = "store-" + std::to_string(host_index);
+            const std::int32_t raft_id = FindLocalRaftId(layout, store_id);
+            const std::string incarnation =
+                incarnation_prefix + std::to_string(host_index);
+            for (const auto &status : hosts[host_index]->LocalStatuses())
+            {
+                const auto role = ToClientPgRole(status.role);
+                if (role == PgGroupRole::kUnspecified)
+                {
+                    continue;
+                }
+                const std::uint64_t sequence = (*sequences)[host_index]++;
+                const auto result = client.ReportGroupStatus(
+                    ReportGroupStatusRequest{
+                        .request_id = "group-report-" + store_id + "-" +
+                                      std::to_string(sequence),
+                        .report = PgGroupStatusReport{
+                            .cluster_id = layout.cluster_id,
+                            .store_id = store_id,
+                            .raft_id = raft_id,
+                            .incarnation_id = incarnation,
+                            .sequence = sequence,
+                            .pg_id = status.pg_id,
+                            .role = role,
+                            .term = status.term,
+                            .leader_store_id = FindLeaderStoreId(
+                                layout, status.pg_id, status.leader_id),
+                            .leader_raft_id =
+                                static_cast<std::int32_t>(status.leader_id),
+                            .observed_at_unix_ms = 1000 + sequence}});
+                EXPECT_TRUE(result.transport_ok())
+                    << result.rpc.grpc_error_message;
+                EXPECT_EQ(result.result.summary.status,
+                          ViewRegistryStatusCode::kOk)
+                    << "pg_id=" << status.pg_id << " store=" << store_id
+                    << " message=" << result.result.summary.message;
+            }
+        }
+    }
+
+    std::optional<PgRoute> FetchRoute(ViewNodeClient &client,
+                                      const std::string &cluster_id,
+                                      const std::uint32_t pg_id)
+    {
+        const auto result = client.GetPGRoute(GetPGRouteRequest{
+            .request_id = "route-" + std::to_string(pg_id),
+            .cluster_id = cluster_id,
+            .pg_id = pg_id});
+        EXPECT_TRUE(result.transport_ok()) << result.rpc.grpc_error_message;
+        if (!result.result.ok())
+        {
+            return std::nullopt;
+        }
+        return result.result.route;
+    }
+
+    // ---------------- Placeholder state machine tests ----------------
+
+    TEST(PgPlaceholderStateMachineTest, AppliesInternalEntriesAndSnapshotsBoundary)
+    {
+        storedemo::PgPlaceholderStateMachine machine;
+        const std::vector<std::uint8_t> payload{1, 2, 3};
+        const auto applied = machine.Apply(5, 2, payload);
+        EXPECT_TRUE(applied.Ok);
+        machine.OnInternalEntryApplied(7, 3);
+
+        const auto boundary = machine.GetAppliedBoundary();
+        ASSERT_TRUE(boundary.has_value());
+        EXPECT_EQ(boundary->index, 7U);
+        EXPECT_EQ(boundary->term, 3U);
+        EXPECT_EQ(machine.ApplyCount(), 1U);
+
+        const auto file =
+            std::filesystem::path(MakeTempDir("placeholder_snapshot")) /
+            "data.bin";
+        const auto saved = machine.SaveSnapshot(file.string());
+        ASSERT_TRUE(saved.Ok()) << saved.message;
+
+        std::ifstream in(file, std::ios::binary);
+        char magic[5]{};
+        in.read(magic, 5);
+        EXPECT_EQ(std::string(magic, 5), "PGPH1");
+
+        storedemo::PgPlaceholderStateMachine restored;
+        const auto loaded = restored.LoadSnapshot(file.string());
+        ASSERT_TRUE(loaded.Ok()) << loaded.message;
+        const auto restored_boundary = restored.GetAppliedBoundary();
+        ASSERT_TRUE(restored_boundary.has_value());
+        EXPECT_EQ(restored_boundary->index, 7U);
+        EXPECT_EQ(restored_boundary->term, 3U);
+        EXPECT_EQ(restored.ApplyCount(), 1U);
+
+        std::ofstream corrupt(file, std::ios::binary | std::ios::trunc);
+        corrupt << "BAD!!";
+        corrupt.close();
+        storedemo::PgPlaceholderStateMachine invalid;
+        EXPECT_EQ(invalid.LoadSnapshot(file.string()).status,
+                  raftdemo::SnapshotStatus::kCorruptedData);
+    }
+
+    // ---------------- Store group integration tests ----------------
+
+    TEST(StoreGroupIntegrationTest,
+         ThreeStoresElectReportFailoverAndKeepLayoutStable)
+    {
+        const auto layout = MakeLoopbackLayout();
+        ASSERT_EQ(layout.groups.size(), kPgCount);
+
+        std::vector<std::unique_ptr<storedemo::PgGroupHost>> hosts;
+        std::vector<std::string> roots;
+        for (std::size_t store_index = 0; store_index < kReplicaCount; ++store_index)
+        {
+            const std::string store_id = "store-" + std::to_string(store_index);
+            roots.push_back(MakeTempDir(store_id));
+            storedemo::PgGroupHostOptions options;
+            options.layout = layout;
+            options.local_store_id = store_id;
+            options.data_root = std::filesystem::path(roots.back()) / "raft";
+            options.heartbeat_interval = std::chrono::milliseconds(50);
+            options.election_timeout_min = std::chrono::milliseconds(150);
+            options.election_timeout_max = std::chrono::milliseconds(350);
+            options.rpc_deadline = std::chrono::milliseconds(150);
+
+            hosts.push_back(
+                std::make_unique<storedemo::PgGroupHost>(std::move(options)));
+            const auto started = hosts.back()->Start();
+            ASSERT_EQ(started.created_groups, kPgCount)
+                << DiagnosticsMessage(started.diagnostics);
+            ASSERT_EQ(started.diagnostics.size(), 0U)
+                << DiagnosticsMessage(started.diagnostics);
+            ASSERT_EQ(hosts.back()->LocalStatuses().size(), kPgCount);
+            for (const auto &status : hosts.back()->LocalStatuses())
+            {
+                EXPECT_EQ(status.group_id.type, raftdemo::kGroupTypeData);
+                EXPECT_EQ(status.group_id,
+                          storedemo::PgGroupHost::GroupIdForPg(status.pg_id));
+            }
+
+            const auto raft_root =
+                std::filesystem::path(roots.back()) / "raft";
+            EXPECT_TRUE(
+                std::filesystem::is_directory(raft_root / "DATA_0" / "data"));
+            EXPECT_TRUE(
+                std::filesystem::is_directory(raft_root / "DATA_1" / "data"));
+        }
+
+        std::optional<LeaderPick> pg0_leader;
+        std::optional<LeaderPick> pg1_leader;
+        ASSERT_TRUE(WaitUntil(
+            [&]
+            {
+                pg0_leader = FindUniqueLeader(layout, hosts, 0, 1);
+                pg1_leader = FindUniqueLeader(layout, hosts, 1, 1);
+                return pg0_leader.has_value() && pg1_leader.has_value();
+            },
+            std::chrono::seconds(10)));
+
+        auto directory = std::make_shared<PgDirectory>(layout);
+        auto registry = MakeRegistry();
+        RunningMonitor monitor(registry, directory);
+        auto &client = monitor.client();
+
+        std::vector<std::uint64_t> sequences(kReplicaCount, 1);
+        ReportAllHostStatuses(client, layout, hosts, &sequences, "inc-a");
+        const auto initial_route = FetchRoute(client, layout.cluster_id, 0);
+        ASSERT_TRUE(initial_route.has_value());
+        ASSERT_TRUE(initial_route->has_leader_hint());
+        EXPECT_EQ(initial_route->leader_hint->store_id, pg0_leader->store_id);
+        EXPECT_EQ(initial_route->leader_hint->raft_id, pg0_leader->raft_id);
+        EXPECT_EQ(initial_route->leader_hint->observed_term, pg0_leader->term);
+        EXPECT_EQ(initial_route->map_epoch, layout.map_epoch);
+        ASSERT_EQ(initial_route->members.size(), kReplicaCount);
+        for (std::size_t i = 0; i < initial_route->members.size(); ++i)
+        {
+            const auto &actual = initial_route->members[i];
+            const auto &expected = layout.groups[0].members[i];
+            EXPECT_EQ(actual.store_id, expected.store_id);
+            EXPECT_EQ(actual.raft_id, expected.raft_id);
+            EXPECT_EQ(actual.data_endpoint, expected.data_endpoint);
+            EXPECT_EQ(actual.raft_address, expected.raft_address);
+        }
+
+        // B03：额外注册一个未在固定 PGMap 中的 StorageNode，布局与路由不变。
+        const auto layout_before = client.GetLayout(
+            GetLayoutRequest{.request_id = "layout-before",
+                             .cluster_id = layout.cluster_id});
+        ASSERT_TRUE(layout_before.transport_ok());
+        ASSERT_TRUE(layout_before.result.ok());
+
+        viewdemo::NodeRegistration extra_registration;
+        extra_registration.cluster_id = layout.cluster_id;
+        extra_registration.node_id = "store-extra";
+        extra_registration.node_type = ViewNodeType::kStorage;
+        extra_registration.endpoint = "127.0.0.1:29999";
+        extra_registration.control_plane_endpoint = "127.0.0.1:29999";
+        extra_registration.data_plane_endpoint = "127.0.0.1:29999";
+        extra_registration.data_dir_fingerprint = "/tmp/store-extra";
+        extra_registration.observed_at_unix_ms = 100;
+        extra_registration.health.health = viewdemo::ViewNodeHealth::kHealthy;
+        extra_registration.health.disk_pressure =
+            viewdemo::ViewNodeDiskPressure::kLow;
+        extra_registration.capacity.total_capacity_bytes =
+            64ULL * 1024ULL * 1024ULL;
+        extra_registration.capacity.available_capacity_bytes =
+            64ULL * 1024ULL * 1024ULL;
+        const auto registered = client.RegisterNode(viewdemo::RegisterNodeRequest{
+            .request_id = "register-extra",
+            .registration = extra_registration});
+        ASSERT_TRUE(registered.transport_ok());
+        ASSERT_TRUE(registered.result.ok()) << registered.result.summary.message;
+
+        const auto layout_after = client.GetLayout(
+            GetLayoutRequest{.request_id = "layout-after",
+                             .cluster_id = layout.cluster_id});
+        ASSERT_TRUE(layout_after.transport_ok());
+        ASSERT_TRUE(layout_after.result.ok());
+        EXPECT_EQ(layout_after.result.layout.cluster_id,
+                  layout_before.result.layout.cluster_id);
+        EXPECT_EQ(layout_after.result.layout.pg_count,
+                  layout_before.result.layout.pg_count);
+        EXPECT_EQ(layout_after.result.layout.hash_version,
+                  layout_before.result.layout.hash_version);
+        EXPECT_EQ(layout_after.result.layout.map_epoch,
+                  layout_before.result.layout.map_epoch);
+        const auto route_after_register =
+            FetchRoute(client, layout.cluster_id, 0);
+        ASSERT_TRUE(route_after_register.has_value());
+        ASSERT_TRUE(route_after_register->has_leader_hint());
+        EXPECT_EQ(route_after_register->leader_hint->store_id,
+                  initial_route->leader_hint->store_id);
+        EXPECT_EQ(route_after_register->leader_hint->observed_term,
+                  initial_route->leader_hint->observed_term);
+        EXPECT_EQ(route_after_register->members.size(),
+                  initial_route->members.size());
+
+        // 停掉 PG0 的 Leader：换主后仅 term/hint 变化，布局/成员/map_epoch 不变。
+        const LeaderPick old_leader = *pg0_leader;
+        hosts[old_leader.host_index]->Stop();
+        hosts[old_leader.host_index]->Stop();
+        EXPECT_TRUE(hosts[old_leader.host_index]->LocalStatuses().empty());
+
+        std::optional<LeaderPick> new_leader;
+        ASSERT_TRUE(WaitUntil(
+            [&]
+            {
+                new_leader =
+                    FindUniqueLeader(layout, hosts, 0, old_leader.term + 1);
+                return new_leader.has_value();
+            },
+            std::chrono::seconds(10)));
+        EXPECT_NE(new_leader->store_id, old_leader.store_id);
+
+        ReportAllHostStatuses(client, layout, hosts, &sequences, "inc-a");
+        const auto failed_over_route =
+            FetchRoute(client, layout.cluster_id, 0);
+        ASSERT_TRUE(failed_over_route.has_value());
+        ASSERT_TRUE(failed_over_route->has_leader_hint());
+        EXPECT_EQ(failed_over_route->leader_hint->store_id,
+                  new_leader->store_id);
+        EXPECT_EQ(failed_over_route->leader_hint->raft_id,
+                  new_leader->raft_id);
+        EXPECT_EQ(failed_over_route->leader_hint->observed_term,
+                  new_leader->term);
+        EXPECT_GT(failed_over_route->leader_hint->observed_term,
+                  initial_route->leader_hint->observed_term);
+        EXPECT_EQ(failed_over_route->map_epoch, initial_route->map_epoch);
+        ASSERT_EQ(failed_over_route->members.size(),
+                  initial_route->members.size());
+        for (std::size_t i = 0; i < failed_over_route->members.size(); ++i)
+        {
+            const auto &actual = failed_over_route->members[i];
+            const auto &expected = initial_route->members[i];
+            EXPECT_EQ(actual.store_id, expected.store_id);
+            EXPECT_EQ(actual.raft_id, expected.raft_id);
+            EXPECT_EQ(actual.data_endpoint, expected.data_endpoint);
+            EXPECT_EQ(actual.raft_address, expected.raft_address);
+        }
+
+        // B02：旧任期 Leader 上报 stale，不覆盖新 Leader hint。
+        const auto stale = client.ReportGroupStatus(ReportGroupStatusRequest{
+            .request_id = "stale-old-leader",
+            .report = PgGroupStatusReport{
+                .cluster_id = layout.cluster_id,
+                .store_id = old_leader.store_id,
+                .raft_id = old_leader.raft_id,
+                .incarnation_id = "inc-a" +
+                                  std::to_string(old_leader.host_index),
+                .sequence = sequences[old_leader.host_index] + 100,
+                .pg_id = 0,
+                .role = PgGroupRole::kLeader,
+                .term = old_leader.term - 1,
+                .leader_store_id = old_leader.store_id,
+                .leader_raft_id = old_leader.raft_id,
+                .observed_at_unix_ms = 2000}});
+        ASSERT_TRUE(stale.transport_ok());
+        EXPECT_EQ(stale.result.summary.status,
+                  ViewRegistryStatusCode::kStaleIgnored);
+
+        const auto route_after_stale = FetchRoute(client, layout.cluster_id, 0);
+        ASSERT_TRUE(route_after_stale.has_value());
+        ASSERT_TRUE(route_after_stale->has_leader_hint());
+        EXPECT_EQ(route_after_stale->leader_hint->store_id,
+                  new_leader->store_id);
+        EXPECT_EQ(route_after_stale->leader_hint->observed_term,
+                  new_leader->term);
+    }
+
+    TEST(StoreGroupIntegrationTest, SinglePgFailureDoesNotBlockOtherPg)
+    {
+        const auto ports = ReserveLoopbackPorts(1);
+        ASSERT_EQ(ports.size(), 1U);
+
+        clusterdemo::PgLayout layout;
+        layout.cluster_id = kClusterId;
+        layout.map_epoch = kMapEpoch;
+        layout.pg_count = 2;
+        layout.hash_version = clusterdemo::kPgHashVersionV1;
+        layout.groups = {
+            clusterdemo::PgGroupConfig{
+                .pg_id = 0,
+                .members = {clusterdemo::PgMemberConfig{
+                    .store_id = "store-0",
+                    .raft_id = 1,
+                    .data_endpoint = "127.0.0.1:11000",
+                    .raft_address =
+                        "127.0.0.1:" + std::to_string(ports[0])}}},
+            clusterdemo::PgGroupConfig{
+                .pg_id = 1,
+                .members = {clusterdemo::PgMemberConfig{
+                    .store_id = "store-0",
+                    .raft_id = 1,
+                    .data_endpoint = "127.0.0.1:11000",
+                    .raft_address = "127.0.0.1:99999"}}}};
+
+        const auto root =
+            std::filesystem::path(MakeTempDir("single_pg_failure")) / "raft";
+        storedemo::PgGroupHostOptions options;
+        options.layout = layout;
+        options.local_store_id = "store-0";
+        options.data_root = root;
+        options.heartbeat_interval = std::chrono::milliseconds(40);
+        options.election_timeout_min = std::chrono::milliseconds(100);
+        options.election_timeout_max = std::chrono::milliseconds(220);
+        options.rpc_deadline = std::chrono::milliseconds(120);
+
+        storedemo::PgGroupHost host(std::move(options));
+        const auto started = host.Start();
+        ASSERT_EQ(started.created_groups, 1U)
+            << DiagnosticsMessage(started.diagnostics);
+        ASSERT_EQ(started.diagnostics.size(), 1U);
+        EXPECT_EQ(started.diagnostics.front().pg_id, 1U);
+        EXPECT_EQ(started.diagnostics.front().phase, "create");
+        EXPECT_FALSE(started.diagnostics.front().message.empty());
+        EXPECT_EQ(host.Diagnostics().size(), 1U);
+
+        ASSERT_TRUE(WaitUntil(
+            [&]
+            {
+                const auto statuses = host.LocalStatuses();
+                return statuses.size() == 1U && statuses.front().pg_id == 0U &&
+                       statuses.front().role == "Leader" &&
+                       statuses.front().term > 0;
+            },
+            std::chrono::seconds(5)));
+        EXPECT_TRUE(std::filesystem::is_directory(root / "DATA_0" / "data"));
+
+        host.Stop();
+        host.Stop();
+        EXPECT_TRUE(host.LocalStatuses().empty());
     }
 } // namespace

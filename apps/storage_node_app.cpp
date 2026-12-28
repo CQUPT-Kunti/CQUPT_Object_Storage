@@ -1,8 +1,10 @@
 #include "cluster/cluster_config.h"
 #include "cluster/node_identity.h"
+#include "cluster/pg_layout.h"
 #include "store/chunk/local_disk_chunk_store.h"
 #include "store/node/storage_node_registry.h"
 #include "store/node/storage_node_service.h"
+#include "store/raft/pg_group_host.h"
 #include "view/view_client.h"
 
 #if defined(CQUPT_RDMA_ENABLED) && CQUPT_RDMA_ENABLED
@@ -915,6 +917,130 @@ namespace
         return false;
     }
 
+    [[nodiscard]] std::int32_t FindLocalRaftId(
+        const clusterdemo::PgLayout &layout,
+        const std::string &store_id)
+    {
+        for (const auto &group : layout.groups)
+        {
+            for (const auto &member : group.members)
+            {
+                if (member.store_id == store_id)
+                {
+                    return member.raft_id;
+                }
+            }
+        }
+        return 0;
+    }
+
+    [[nodiscard]] viewdemo::PgGroupRole ToPgGroupRole(const std::string &role)
+    {
+        if (role == "Leader")
+        {
+            return viewdemo::PgGroupRole::kLeader;
+        }
+        if (role == "Candidate")
+        {
+            return viewdemo::PgGroupRole::kCandidate;
+        }
+        if (role == "Follower")
+        {
+            return viewdemo::PgGroupRole::kFollower;
+        }
+        return viewdemo::PgGroupRole::kUnspecified;
+    }
+
+    [[nodiscard]] std::string FindLeaderStoreId(
+        const clusterdemo::PgLayout &layout,
+        const std::uint32_t pg_id,
+        const std::int32_t leader_id)
+    {
+        for (const auto &group : layout.groups)
+        {
+            if (group.pg_id != pg_id)
+            {
+                continue;
+            }
+            for (const auto &member : group.members)
+            {
+                if (member.raft_id == leader_id)
+                {
+                    return member.store_id;
+                }
+            }
+            break;
+        }
+        return {};
+    }
+
+    void ReportLocalGroupStatuses(
+        const StorageNodeStartupConfig &startup,
+        const IdentityStartupState &identity_state,
+        const clusterdemo::PgLayout &layout,
+        const storedemo::PgGroupHost &pg_host,
+        const std::int32_t local_raft_id,
+        const std::string &view_endpoint,
+        std::uint64_t *next_sequence,
+        std::uint64_t *failure_count)
+    {
+        const auto statuses = pg_host.LocalStatuses();
+        if (statuses.empty())
+        {
+            return;
+        }
+
+        auto client =
+            MakeViewNodeClient(view_endpoint, startup.view_client_config);
+        for (const auto &status : statuses)
+        {
+            const auto role = ToPgGroupRole(status.role);
+            if (role == viewdemo::PgGroupRole::kUnspecified)
+            {
+                continue;
+            }
+            const std::uint64_t sequence = (*next_sequence)++;
+            const auto call = client.ReportGroupStatus(
+                viewdemo::ReportGroupStatusRequest{
+                    .request_id = "storage-group-report-" +
+                                  identity_state.identity.node_id + "-" +
+                                  std::to_string(sequence),
+                    .report = viewdemo::PgGroupStatusReport{
+                        .cluster_id = startup.cluster_id,
+                        .store_id = identity_state.identity.node_id,
+                        .raft_id = local_raft_id,
+                        .incarnation_id =
+                            identity_state.process_incarnation.incarnation_id,
+                        .sequence = sequence,
+                        .pg_id = status.pg_id,
+                        .role = role,
+                        .term = status.term,
+                        .leader_store_id = FindLeaderStoreId(
+                            layout, status.pg_id, status.leader_id),
+                        .leader_raft_id =
+                            static_cast<std::int32_t>(status.leader_id),
+                        .observed_at_unix_ms = NowUnixMs()}});
+            if (call.ok())
+            {
+                continue;
+            }
+            ++(*failure_count);
+            std::cerr << "storage_node_app group status report failed"
+                      << " pg_id=" << status.pg_id
+                      << " store_id=" << identity_state.identity.node_id
+                      << " status="
+                      << viewdemo::ToString(call.result.summary.status)
+                      << " message=" << call.result.summary.message
+                      << " failures=" << *failure_count;
+            if (!call.transport_ok())
+            {
+                std::cerr << " grpc_status="
+                          << static_cast<int>(call.rpc.grpc_status_code);
+            }
+            std::cerr << '\n';
+        }
+    }
+
     [[nodiscard]] int Run(const ParsedArgs &args)
     {
         const auto loaded_config =
@@ -935,6 +1061,19 @@ namespace
         {
             std::cerr << "storage_node_app config error: " << ex.what() << '\n';
             return static_cast<int>(ExitCode::kConfigError);
+        }
+
+        clusterdemo::PgLayout pg_layout;
+        {
+            std::string layout_error;
+            if (clusterdemo::BuildFixedPgLayout(
+                    *loaded_config.config, &pg_layout, &layout_error) !=
+                clusterdemo::PgLayoutStatus::kOk)
+            {
+                pg_layout = {};
+                std::cerr << "storage_node_app PG layout unavailable: "
+                          << layout_error << '\n';
+            }
         }
 
         IdentityStartupState identity_state;
@@ -1026,6 +1165,22 @@ namespace
         }
 #endif
 
+        const std::int32_t local_raft_id =
+            FindLocalRaftId(pg_layout, identity_state.identity.node_id);
+        storedemo::PgGroupHost pg_host(storedemo::PgGroupHostOptions{
+            .layout = pg_layout,
+            .local_store_id = identity_state.identity.node_id,
+            .data_root = startup.data_dir / "raft",
+        });
+        const auto pg_host_result = pg_host.Start();
+        for (const auto &diagnostic : pg_host_result.diagnostics)
+        {
+            std::cerr << "storage_node_app PG group diagnostic"
+                      << " pg_id=" << diagnostic.pg_id
+                      << " phase=" << diagnostic.phase
+                      << " message=" << diagnostic.message << '\n';
+        }
+
         std::size_t active_view_index = 0;
         // 注册和 heartbeat 只上报 StorageNode 的 data-plane 观测事实；
         // 不授予 ViewNode 对 object visibility、placement 或 metadata authority。
@@ -1040,6 +1195,7 @@ namespace
                 rdma_server->Stop();
             }
 #endif
+            pg_host.Stop();
             server->Shutdown();
             return static_cast<int>(ExitCode::kStartupError);
         }
@@ -1077,9 +1233,13 @@ namespace
 #endif
 
         std::thread heartbeat_thread(
-            [&startup, &identity_state, &registry, &active_view_index]() {
+            [&startup, &identity_state, &registry, &active_view_index,
+             &pg_layout, &pg_host, local_raft_id]() {
                 std::uint64_t next_sequence =
                     identity_state.process_incarnation.startup_sequence_base;
+                std::uint64_t next_report_sequence =
+                    identity_state.process_incarnation.startup_sequence_base;
+                std::uint64_t failed_report_count = 0;
                 while (!g_stop_requested.load())
                 {
                     if (!SleepWithStop(startup.heartbeat_interval))
@@ -1096,16 +1256,24 @@ namespace
                                                 active_view_index))
                     {
                         ++next_sequence;
-                        continue;
                     }
-
-                    if (RegisterWithAnyViewNode(startup,
-                                                identity_state,
-                                                registry,
-                                                &active_view_index))
+                    else if (RegisterWithAnyViewNode(startup,
+                                                     identity_state,
+                                                     registry,
+                                                     &active_view_index))
                     {
                         ++next_sequence;
                     }
+
+                    ReportLocalGroupStatuses(
+                        startup,
+                        identity_state,
+                        pg_layout,
+                        pg_host,
+                        local_raft_id,
+                        startup.view_endpoints[active_view_index],
+                        &next_report_sequence,
+                        &failed_report_count);
                 }
             });
 
@@ -1118,6 +1286,7 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
         }
 
+        pg_host.Stop();
         heartbeat_thread.join();
 #if defined(CQUPT_RDMA_ENABLED) && CQUPT_RDMA_ENABLED
         if (rdma_server != nullptr)
