@@ -1345,3 +1345,28 @@ gtest_discover_tests(test_pg_layout
   PROPERTIES
     LABELS "platform-neutral"
 )
+
+# =========================
+# 013 Monitor / PG：布局、路由、上报与后续 Store/Resolver 集成。
+# =========================
+add_executable(test_monitor_pg
+  test_monitor_pg.cpp
+)
+
+target_link_libraries(test_monitor_pg
+  PRIVATE
+    storage_modules
+    GTest::gtest_main
+)
+
+target_include_directories(test_monitor_pg
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+gtest_discover_tests(test_monitor_pg
+  DISCOVERY_TIMEOUT 60
+  DISCOVERY_MODE PRE_TEST
+  PROPERTIES
+    LABELS "platform-neutral"
+)

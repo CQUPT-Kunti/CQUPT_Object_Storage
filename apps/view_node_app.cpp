@@ -1,5 +1,7 @@
 #include "cluster/cluster_config.h"
 #include "cluster/node_identity.h"
+#include "cluster/pg_layout.h"
+#include "view/pg_directory.h"
 #include "view/view_client.h"
 #include "view/view_service_impl.h"
 #include "view/view_registry.h"
@@ -840,6 +842,22 @@ namespace
             return static_cast<int>(ExitCode::kConfigError);
         }
 
+        std::shared_ptr<viewdemo::PgDirectory> pg_directory;
+        {
+            clusterdemo::PgLayout layout;
+            std::string layout_error;
+            if (clusterdemo::BuildFixedPgLayout(
+                    *loaded_config.config, &layout, &layout_error) !=
+                clusterdemo::PgLayoutStatus::kOk)
+            {
+                std::cerr << "view_node_app config error: failed to build PG layout: "
+                          << layout_error << '\n';
+                return static_cast<int>(ExitCode::kConfigError);
+            }
+            pg_directory =
+                std::make_shared<viewdemo::PgDirectory>(std::move(layout));
+        }
+
         ViewNodeStartupConfig startup;
         try
         {
@@ -931,7 +949,7 @@ namespace
                                  &selected_port);
         std::unique_ptr<grpc::ServerCompletionQueue> completion_queue =
             builder.AddCompletionQueue();
-        viewdemo::ViewNodeServiceImpl service(registry);
+        viewdemo::ViewNodeServiceImpl service(registry, {}, pg_directory);
         // 入口层只负责把现有 ViewNode gRPC adapter 挂到 server，
         // 不在 app 中扩展 discovery/authority 业务逻辑。
         builder.RegisterService(&service);

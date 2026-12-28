@@ -78,14 +78,14 @@ description: "Task list for 013 Monitor & PG placement feature"
 
 ### Tests for User Story 2 ⚠️
 
-- [ ] T008 [US2] Create `tests/test_monitor_pg.cpp` and register target `test_monitor_pg` in `tests/CMakeLists.txt` with the Monitor test subset: `PgDirectory` 单元（未知/越界 pgid -> NOT_FOUND、合法上报后路由带成员/map_epoch/leader hint、无 LEADER 时 `has_leader_hint=false`、同 incarnation 低 term/旧 sequence -> stale 不覆盖、旧 incarnation 拒绝、非成员/错误 `raft_id` 拒绝、同 term 多 LEADER 的确定选择、`map_epoch` 不变）与环回 gRPC（`ViewNodeServiceImpl` + `ViewNodeClient` 调 3 个新 RPC；未注入 `PgDirectory` 返回 `UNSUPPORTED`；旧 `GetClusterView` 可用）（FR-004~FR-007, SC-003~SC-005）
+- [x] T008 [US2] Create `tests/test_monitor_pg.cpp` and register target `test_monitor_pg` in `tests/CMakeLists.txt` with the Monitor test subset: `PgDirectory` 单元（未知/越界 pgid -> NOT_FOUND、合法上报后路由带成员/map_epoch/leader hint、无 LEADER 时 `has_leader_hint=false`、同 incarnation 低 term/旧 sequence -> stale 不覆盖、旧 incarnation 拒绝、非成员/错误 `raft_id` 拒绝、同 term 多 LEADER 的确定选择、`map_epoch` 不变）与环回 gRPC（`ViewNodeServiceImpl` + `ViewNodeClient` 调 3 个新 RPC；未注入 `PgDirectory` 返回 `UNSUPPORTED`；旧 `GetClusterView` 可用）（FR-004~FR-007, SC-003~SC-005）
 
 ### Implementation for User Story 2
 
-- [ ] T009 [US2] Create `modules/view/pg_directory.h` and `modules/view/pg_directory.cpp`, and add them to `CMakeLists.txt` (storage_modules source list): 由 `clusterdemo::PgLayout` 构建，实现 `Layout()`、`GetRoute(pgid)`（成员 + `map_epoch` + 最优 Leader hint）、`Report(report)`（拒绝/stale/接受/替换规则见 `data-model.md` §3.3）、Leader hint 推导（最高 term 的 LEADER，同 term 按 `store_id` 字典序）、线程安全快照返回；加入 `storage_modules`（FR-005~FR-007, SC-003~SC-005）
-- [ ] T010 [US2] Wire `modules/view/view_service_impl.h` and `modules/view/view_service_impl.cpp`: 构造函数追加可选 `std::shared_ptr<PgDirectory>`（默认空保持旧调用方兼容；空时 3 个新 RPC 返回 `UNSUPPORTED`），实现 `GetLayout / GetPGRoute / ReportGroupStatus` 与 proto 字段/状态码映射（`contracts/view-pg.proto.contract.md` §3）（FR-004~FR-007, SC-008）
-- [ ] T011 [P] [US2] Extend `modules/view/view_client.h` and `modules/view/view_client.cpp`: 追加 `GetLayout / GetPGRoute / ReportGroupStatus` 客户端方法与结果类型，沿用 `ViewNodeClientCallResult<T>` 诊断/超时风格，新增超时配置复用既有 discovery/cluster_view 配置或新增字段但保持默认行为不变（FR-005~FR-007）
-- [ ] T012 [US2] Wire `apps/view_node_app.cpp`: 加载配置成功后 `BuildFixedPgLayout(config)` 构造 `PgDirectory` 并注入 `ViewNodeServiceImpl`；构建失败时记录诊断并按既有错误路径退出，不改变旧 RPC 装配；确认 `view_node_app` 可构建（FR-004~FR-007, SC-008）
+- [x] T009 [US2] Create `modules/view/pg_directory.h` and `modules/view/pg_directory.cpp`, and add them to `CMakeLists.txt` (storage_modules source list): 由 `clusterdemo::PgLayout` 构建，实现 `Layout()`、`GetRoute(pgid)`（成员 + `map_epoch` + 最优 Leader hint）、`Report(report)`（拒绝/stale/接受/替换规则见 `data-model.md` §3.3）、Leader hint 推导（最高 term 的 LEADER，同 term 按 `store_id` 字典序）、线程安全快照返回；加入 `storage_modules`（FR-005~FR-007, SC-003~SC-005）
+- [x] T010 [US2] Wire `modules/view/view_service_impl.h` and `modules/view/view_service_impl.cpp`: 构造函数追加可选 `std::shared_ptr<PgDirectory>`（默认空保持旧调用方兼容；空时 3 个新 RPC 返回 `UNSUPPORTED`），实现 `GetLayout / GetPGRoute / ReportGroupStatus` 与 proto 字段/状态码映射（`contracts/view-pg.proto.contract.md` §3）（FR-004~FR-007, SC-008）
+- [x] T011 [P] [US2] Extend `modules/view/view_client.h` and `modules/view/view_client.cpp`: 追加 `GetLayout / GetPGRoute / ReportGroupStatus` 客户端方法与结果类型，沿用 `ViewNodeClientCallResult<T>` 诊断/超时风格，新增超时配置复用既有 discovery/cluster_view 配置或新增字段但保持默认行为不变（FR-005~FR-007）
+- [x] T012 [US2] Wire `apps/view_node_app.cpp`: 加载配置成功后 `BuildFixedPgLayout(config)` 构造 `PgDirectory` 并注入 `ViewNodeServiceImpl`；构建失败时记录诊断并按既有错误路径退出，不改变旧 RPC 装配；确认 `view_node_app` 可构建（FR-004~FR-007, SC-008）
 
 **Checkpoint**: `test_monitor_pg` Monitor 子集在 4 核下通过；`view_node_app` 可构建并同时提供新旧 RPC。
 

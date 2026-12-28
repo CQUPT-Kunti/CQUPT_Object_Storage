@@ -13,6 +13,8 @@
 
 namespace viewdemo
 {
+    class PgDirectory;
+
     struct ViewNodeServiceImplConfig
     {
         // T019 默认应使用系统时间；测试可注入确定性时间源。
@@ -33,7 +35,8 @@ namespace viewdemo
 
         explicit ViewNodeServiceImpl(
             std::shared_ptr<ViewNodeRegistry> registry,
-            ViewNodeServiceImplConfig config = {});
+            ViewNodeServiceImplConfig config = {},
+            std::shared_ptr<PgDirectory> pg_directory = nullptr);
         ~ViewNodeServiceImpl() override = default;
 
         ViewNodeServiceImpl(const ViewNodeServiceImpl &) = delete;
@@ -80,12 +83,29 @@ namespace viewdemo
             const ::view::PushPeerViewSnapshotRequest *request,
             ::view::PushPeerViewSnapshotResponse *response) override;
 
+        // 013 Monitor：固定布局、PG 路由与角色上报；未注入 PgDirectory 时返回 UNSUPPORTED。
+        ::grpc::Status GetLayout(
+            ::grpc::ServerContext *context,
+            const ::view::GetLayoutRequest *request,
+            ::view::GetLayoutResponse *response) override;
+
+        ::grpc::Status GetPGRoute(
+            ::grpc::ServerContext *context,
+            const ::view::GetPGRouteRequest *request,
+            ::view::GetPGRouteResponse *response) override;
+
+        ::grpc::Status ReportGroupStatus(
+            ::grpc::ServerContext *context,
+            const ::view::ReportGroupStatusRequest *request,
+            ::view::ReportGroupStatusResponse *response) override;
+
         [[nodiscard]] const std::shared_ptr<ViewNodeRegistry> &registry() const;
         [[nodiscard]] const ViewNodeServiceImplConfig &config() const;
 
     private:
         std::shared_ptr<ViewNodeRegistry> registry_;
         ViewNodeServiceImplConfig config_;
+        std::shared_ptr<PgDirectory> pg_directory_;
     };
 
 } // namespace viewdemo

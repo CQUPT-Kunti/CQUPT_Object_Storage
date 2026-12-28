@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include "view/pg_directory.h"
+
 namespace viewdemo
 {
     namespace
@@ -1039,13 +1041,87 @@ namespace viewdemo
             response->clear_snapshot();
             AppendWarnings(resolution.diagnostics, response);
         }
+
+        PgGroupRole FromProtoPgRole(const ::view::PgGroupRole role)
+        {
+            switch (role)
+            {
+            case ::view::PG_GROUP_ROLE_FOLLOWER:
+                return PgGroupRole::kFollower;
+            case ::view::PG_GROUP_ROLE_CANDIDATE:
+                return PgGroupRole::kCandidate;
+            case ::view::PG_GROUP_ROLE_LEADER:
+                return PgGroupRole::kLeader;
+            case ::view::PG_GROUP_ROLE_UNSPECIFIED:
+            default:
+                return PgGroupRole::kUnspecified;
+            }
+        }
+
+        ViewRegistryStatusCode ToRegistryStatus(const PgReportStatus status)
+        {
+            switch (status)
+            {
+            case PgReportStatus::kAccepted:
+                return ViewRegistryStatusCode::kOk;
+            case PgReportStatus::kStaleIgnored:
+                return ViewRegistryStatusCode::kStaleIgnored;
+            case PgReportStatus::kNotFound:
+                return ViewRegistryStatusCode::kNotFound;
+            case PgReportStatus::kInvalidArgument:
+            default:
+                return ViewRegistryStatusCode::kInvalidArgument;
+            }
+        }
+
+        void FillPgSummary(::view::ViewNodeResponseSummary *summary,
+                           const ViewRegistryStatusCode status,
+                           std::string message,
+                           const std::string &request_id,
+                           const std::string &cluster_id)
+        {
+            if (summary == nullptr)
+            {
+                return;
+            }
+            summary->set_code(ToProtoStatusCode(status));
+            summary->set_message(std::move(message));
+            summary->set_request_id(request_id);
+            summary->set_cluster_id(cluster_id);
+        }
+
+        void FillProtoPgMember(const PgMemberInfo &member,
+                               ::view::PgMemberInfo *proto)
+        {
+            proto->set_store_id(member.store_id);
+            proto->set_raft_id(member.raft_id);
+            proto->set_data_endpoint(member.data_endpoint);
+            proto->set_raft_address(member.raft_address);
+        }
+
+        void FillProtoPgLeaderHint(const PgLeaderHint &hint,
+                                   ::view::PgLeaderHintMessage *proto)
+        {
+            proto->set_store_id(hint.store_id);
+            proto->set_raft_id(hint.raft_id);
+            proto->set_observed_term(hint.observed_term);
+            proto->set_observed_at_unix_ms(hint.observed_at_unix_ms);
+        }
+
+        bool ClusterMatches(const PgDirectory &directory,
+                            const std::string &cluster_id)
+        {
+            return cluster_id == directory.Layout().cluster_id;
+        }
     } // namespace
 
     ViewNodeServiceImpl::ViewNodeServiceImpl(
         std::shared_ptr<ViewNodeRegistry> registry,
-        ViewNodeServiceImplConfig config)
+        ViewNodeServiceImplConfig config,
+        std::shared_ptr<PgDirectory> pg_directory)
         : registry_(std::move(registry)),
-          config_(std::move(config))
+          config_(std::move(config)),
+          pg_directory_(std::move(pg_directory))
     {
     }
 
@@ -1545,6 +1621,173 @@ namespace viewdemo
                                request->cluster_id());
             return MakeUnknownInternalStatus("PushPeerViewSnapshot");
         }
+    }
+
+    ::grpc::Status ViewNodeServiceImpl::GetLayout(
+        ::grpc::ServerContext *context,
+        const ::view::GetLayoutRequest *request,
+        ::view::GetLayoutResponse *response)
+    {
+        static_cast<void>(context);
+        if (request == nullptr)
+        {
+            SetInternalSummary(response, "request must not be null");
+            return ::grpc::Status(::grpc::StatusCode::INVALID_ARGUMENT,
+                                  "request must not be null");
+        }
+        if (pg_directory_ == nullptr)
+        {
+            FillPgSummary(response->mutable_summary(),
+                          ViewRegistryStatusCode::kUnsupported,
+                          "pg directory is not configured",
+                          request->request_id(),
+                          request->cluster_id());
+            return ::grpc::Status::OK;
+        }
+        if (!ClusterMatches(*pg_directory_, request->cluster_id()))
+        {
+            FillPgSummary(response->mutable_summary(),
+                          ViewRegistryStatusCode::kInvalidArgument,
+                          "cluster_id does not match monitor layout",
+                          request->request_id(),
+                          request->cluster_id());
+            return ::grpc::Status::OK;
+        }
+
+        const auto &layout = pg_directory_->Layout();
+        FillPgSummary(response->mutable_summary(),
+                      ViewRegistryStatusCode::kOk,
+                      {},
+                      request->request_id(),
+                      request->cluster_id());
+        auto *proto_layout = response->mutable_layout();
+        proto_layout->set_cluster_id(layout.cluster_id);
+        proto_layout->set_pg_count(layout.pg_count);
+        proto_layout->set_hash_version(layout.hash_version);
+        proto_layout->set_map_epoch(layout.map_epoch);
+        return ::grpc::Status::OK;
+    }
+
+    ::grpc::Status ViewNodeServiceImpl::GetPGRoute(
+        ::grpc::ServerContext *context,
+        const ::view::GetPGRouteRequest *request,
+        ::view::GetPGRouteResponse *response)
+    {
+        static_cast<void>(context);
+        if (request == nullptr)
+        {
+            SetInternalSummary(response, "request must not be null");
+            return ::grpc::Status(::grpc::StatusCode::INVALID_ARGUMENT,
+                                  "request must not be null");
+        }
+        if (pg_directory_ == nullptr)
+        {
+            FillPgSummary(response->mutable_summary(),
+                          ViewRegistryStatusCode::kUnsupported,
+                          "pg directory is not configured",
+                          request->request_id(),
+                          request->cluster_id());
+            return ::grpc::Status::OK;
+        }
+        if (!ClusterMatches(*pg_directory_, request->cluster_id()))
+        {
+            FillPgSummary(response->mutable_summary(),
+                          ViewRegistryStatusCode::kInvalidArgument,
+                          "cluster_id does not match monitor layout",
+                          request->request_id(),
+                          request->cluster_id());
+            return ::grpc::Status::OK;
+        }
+
+        auto route = pg_directory_->GetRoute(request->pg_id());
+        if (!route.has_value())
+        {
+            FillPgSummary(response->mutable_summary(),
+                          ViewRegistryStatusCode::kNotFound,
+                          "unknown pg_id",
+                          request->request_id(),
+                          request->cluster_id());
+            return ::grpc::Status::OK;
+        }
+
+        FillPgSummary(response->mutable_summary(),
+                      ViewRegistryStatusCode::kOk,
+                      {},
+                      request->request_id(),
+                      request->cluster_id());
+        response->set_map_epoch(route->map_epoch);
+        for (const auto &member : route->members)
+        {
+            FillProtoPgMember(member, response->add_members());
+        }
+        if (route->leader_hint.has_value())
+        {
+            FillProtoPgLeaderHint(*route->leader_hint,
+                                  response->mutable_leader_hint());
+        }
+        else
+        {
+            response->clear_leader_hint();
+        }
+        return ::grpc::Status::OK;
+    }
+
+    ::grpc::Status ViewNodeServiceImpl::ReportGroupStatus(
+        ::grpc::ServerContext *context,
+        const ::view::ReportGroupStatusRequest *request,
+        ::view::ReportGroupStatusResponse *response)
+    {
+        static_cast<void>(context);
+        if (request == nullptr)
+        {
+            SetInternalSummary(response, "request must not be null");
+            return ::grpc::Status(::grpc::StatusCode::INVALID_ARGUMENT,
+                                  "request must not be null");
+        }
+        if (pg_directory_ == nullptr)
+        {
+            FillPgSummary(response->mutable_summary(),
+                          ViewRegistryStatusCode::kUnsupported,
+                          "pg directory is not configured",
+                          request->request_id(),
+                          request->cluster_id());
+            return ::grpc::Status::OK;
+        }
+
+        const auto status = pg_directory_->Report(PgGroupStatusReport{
+            .cluster_id = request->cluster_id(),
+            .store_id = request->store_id(),
+            .raft_id = request->raft_id(),
+            .incarnation_id = request->incarnation_id(),
+            .sequence = request->sequence(),
+            .pg_id = request->pg_id(),
+            .role = FromProtoPgRole(request->role()),
+            .term = request->term(),
+            .leader_store_id = request->leader_store_id(),
+            .leader_raft_id = request->leader_raft_id(),
+            .observed_at_unix_ms = request->observed_at_unix_ms()});
+        const auto summary_status = ToRegistryStatus(status);
+        const char *message = "";
+        switch (status)
+        {
+        case PgReportStatus::kAccepted:
+            break;
+        case PgReportStatus::kStaleIgnored:
+            message = "stale group status report ignored";
+            break;
+        case PgReportStatus::kNotFound:
+            message = "unknown pg_id";
+            break;
+        case PgReportStatus::kInvalidArgument:
+            message = "invalid group status report";
+            break;
+        }
+        FillPgSummary(response->mutable_summary(),
+                      summary_status,
+                      message,
+                      request->request_id(),
+                      request->cluster_id());
+        return ::grpc::Status::OK;
     }
 
     const std::shared_ptr<ViewNodeRegistry> &ViewNodeServiceImpl::registry() const

@@ -1003,6 +1003,49 @@ namespace viewdemo
                                                         result->summary.cluster_id,
                                                         result->summary.node_id);
         }
+
+        view::PgGroupRole ToProtoPgRole(const PgGroupRole role)
+        {
+            switch (role)
+            {
+            case PgGroupRole::kFollower:
+                return view::PG_GROUP_ROLE_FOLLOWER;
+            case PgGroupRole::kCandidate:
+                return view::PG_GROUP_ROLE_CANDIDATE;
+            case PgGroupRole::kLeader:
+                return view::PG_GROUP_ROLE_LEADER;
+            case PgGroupRole::kUnspecified:
+            default:
+                return view::PG_GROUP_ROLE_UNSPECIFIED;
+            }
+        }
+
+        PgMemberInfo FromProtoPgMember(const view::PgMemberInfo &proto)
+        {
+            return PgMemberInfo{
+                .store_id = proto.store_id(),
+                .raft_id = proto.raft_id(),
+                .data_endpoint = proto.data_endpoint(),
+                .raft_address = proto.raft_address()};
+        }
+
+        PgLayoutInfo FromProtoPgLayout(const view::PgLayoutMessage &proto)
+        {
+            return PgLayoutInfo{
+                .cluster_id = proto.cluster_id(),
+                .pg_count = proto.pg_count(),
+                .hash_version = proto.hash_version(),
+                .map_epoch = proto.map_epoch()};
+        }
+
+        PgLeaderHint FromProtoPgLeaderHint(const view::PgLeaderHintMessage &proto)
+        {
+            return PgLeaderHint{
+                .store_id = proto.store_id(),
+                .raft_id = proto.raft_id(),
+                .observed_term = proto.observed_term(),
+                .observed_at_unix_ms = proto.observed_at_unix_ms()};
+        }
     } // namespace
 
     ViewNodeClient::ViewNodeClient(
@@ -1341,6 +1384,156 @@ namespace viewdemo
         }
 
         FillPushPeerViewSnapshotResponse(proto_response, &call_result.result);
+        call_result.rpc.retryable =
+            IsRetryableRegistryStatus(call_result.result.summary.status);
+        return call_result;
+    }
+
+    ViewNodeClientGetLayoutResult ViewNodeClient::GetLayout(
+        const GetLayoutRequest &request,
+        ViewNodeClientCallOptions options)
+    {
+        const auto effective_timeout =
+            ResolveTimeout(config_.discovery_timeout, options);
+        const bool wait_for_ready =
+            ResolveWaitForReady(config_.wait_for_ready, options);
+
+        ViewNodeClientGetLayoutResult call_result;
+        call_result.rpc = MakeRpcDiagnostics(request.request_id,
+                                             request.cluster_id,
+                                             {},
+                                             target_endpoint_,
+                                             effective_timeout,
+                                             wait_for_ready);
+
+        grpc::ClientContext context;
+        ApplyRpcOptions(effective_timeout, wait_for_ready, &context);
+
+        view::GetLayoutRequest proto_request;
+        proto_request.set_request_id(request.request_id);
+        proto_request.set_cluster_id(request.cluster_id);
+
+        view::GetLayoutResponse proto_response;
+        const grpc::Status grpc_status =
+            stub_->GetLayout(&context, proto_request, &proto_response);
+        if (!grpc_status.ok())
+        {
+            FillRpcFailureDiagnostics(grpc_status, &call_result.rpc);
+            FillTransportFailureSummary(call_result.rpc, &call_result.result.summary);
+            return call_result;
+        }
+
+        FillResponseSummary(proto_response.summary(), &call_result.result.summary);
+        if (proto_response.has_layout())
+        {
+            call_result.result.layout =
+                FromProtoPgLayout(proto_response.layout());
+        }
+        call_result.rpc.retryable =
+            IsRetryableRegistryStatus(call_result.result.summary.status);
+        return call_result;
+    }
+
+    ViewNodeClientGetPGRouteResult ViewNodeClient::GetPGRoute(
+        const GetPGRouteRequest &request,
+        ViewNodeClientCallOptions options)
+    {
+        const auto effective_timeout =
+            ResolveTimeout(config_.discovery_timeout, options);
+        const bool wait_for_ready =
+            ResolveWaitForReady(config_.wait_for_ready, options);
+
+        ViewNodeClientGetPGRouteResult call_result;
+        call_result.rpc = MakeRpcDiagnostics(request.request_id,
+                                             request.cluster_id,
+                                             {},
+                                             target_endpoint_,
+                                             effective_timeout,
+                                             wait_for_ready);
+
+        grpc::ClientContext context;
+        ApplyRpcOptions(effective_timeout, wait_for_ready, &context);
+
+        view::GetPGRouteRequest proto_request;
+        proto_request.set_request_id(request.request_id);
+        proto_request.set_cluster_id(request.cluster_id);
+        proto_request.set_pg_id(request.pg_id);
+
+        view::GetPGRouteResponse proto_response;
+        const grpc::Status grpc_status =
+            stub_->GetPGRoute(&context, proto_request, &proto_response);
+        if (!grpc_status.ok())
+        {
+            FillRpcFailureDiagnostics(grpc_status, &call_result.rpc);
+            FillTransportFailureSummary(call_result.rpc, &call_result.result.summary);
+            return call_result;
+        }
+
+        FillResponseSummary(proto_response.summary(), &call_result.result.summary);
+        call_result.result.route.map_epoch = proto_response.map_epoch();
+        call_result.result.route.members.reserve(
+            static_cast<std::size_t>(proto_response.members_size()));
+        for (const auto &member : proto_response.members())
+        {
+            call_result.result.route.members.push_back(
+                FromProtoPgMember(member));
+        }
+        if (proto_response.has_leader_hint())
+        {
+            call_result.result.route.leader_hint =
+                FromProtoPgLeaderHint(proto_response.leader_hint());
+        }
+        call_result.rpc.retryable =
+            IsRetryableRegistryStatus(call_result.result.summary.status);
+        return call_result;
+    }
+
+    ViewNodeClientReportGroupStatusResult ViewNodeClient::ReportGroupStatus(
+        const ReportGroupStatusRequest &request,
+        ViewNodeClientCallOptions options)
+    {
+        const auto effective_timeout =
+            ResolveTimeout(config_.heartbeat_timeout, options);
+        const bool wait_for_ready =
+            ResolveWaitForReady(config_.wait_for_ready, options);
+
+        ViewNodeClientReportGroupStatusResult call_result;
+        call_result.rpc = MakeRpcDiagnostics(request.request_id,
+                                             request.report.cluster_id,
+                                             request.report.store_id,
+                                             target_endpoint_,
+                                             effective_timeout,
+                                             wait_for_ready);
+
+        grpc::ClientContext context;
+        ApplyRpcOptions(effective_timeout, wait_for_ready, &context);
+
+        const auto &report = request.report;
+        view::ReportGroupStatusRequest proto_request;
+        proto_request.set_request_id(request.request_id);
+        proto_request.set_cluster_id(report.cluster_id);
+        proto_request.set_store_id(report.store_id);
+        proto_request.set_raft_id(report.raft_id);
+        proto_request.set_incarnation_id(report.incarnation_id);
+        proto_request.set_sequence(report.sequence);
+        proto_request.set_pg_id(report.pg_id);
+        proto_request.set_role(ToProtoPgRole(report.role));
+        proto_request.set_term(report.term);
+        proto_request.set_leader_store_id(report.leader_store_id);
+        proto_request.set_leader_raft_id(report.leader_raft_id);
+        proto_request.set_observed_at_unix_ms(report.observed_at_unix_ms);
+
+        view::ReportGroupStatusResponse proto_response;
+        const grpc::Status grpc_status =
+            stub_->ReportGroupStatus(&context, proto_request, &proto_response);
+        if (!grpc_status.ok())
+        {
+            FillRpcFailureDiagnostics(grpc_status, &call_result.rpc);
+            FillTransportFailureSummary(call_result.rpc, &call_result.result.summary);
+            return call_result;
+        }
+
+        FillResponseSummary(proto_response.summary(), &call_result.result.summary);
         call_result.rpc.retryable =
             IsRetryableRegistryStatus(call_result.result.summary.status);
         return call_result;

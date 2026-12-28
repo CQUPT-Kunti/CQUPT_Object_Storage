@@ -1,6 +1,7 @@
 #pragma once
 
 #include "view/view_registry.h"
+#include "view/pg_directory.h"
 
 #include <chrono>
 #include <memory>
@@ -78,6 +79,64 @@ namespace viewdemo
         ViewNodeClientCallResult<DiscoverStorageResult>;
     using ViewNodeClientGetClusterViewResult =
         ViewNodeClientCallResult<GetClusterViewResult>;
+
+    struct GetLayoutRequest
+    {
+        std::string request_id;
+        std::string cluster_id;
+    };
+
+    struct GetLayoutResult
+    {
+        ViewRegistryResponseSummary summary;
+        PgLayoutInfo layout;
+
+        [[nodiscard]] bool ok() const
+        {
+            return summary.ok();
+        }
+    };
+
+    struct GetPGRouteRequest
+    {
+        std::string request_id;
+        std::string cluster_id;
+        std::uint32_t pg_id{0};
+    };
+
+    struct GetPGRouteResult
+    {
+        ViewRegistryResponseSummary summary;
+        PgRoute route;
+
+        [[nodiscard]] bool ok() const
+        {
+            return summary.ok();
+        }
+    };
+
+    struct ReportGroupStatusRequest
+    {
+        std::string request_id;
+        PgGroupStatusReport report;
+    };
+
+    struct ReportGroupStatusResult
+    {
+        ViewRegistryResponseSummary summary;
+
+        [[nodiscard]] bool ok() const
+        {
+            return summary.ok();
+        }
+    };
+
+    using ViewNodeClientGetLayoutResult =
+        ViewNodeClientCallResult<GetLayoutResult>;
+    using ViewNodeClientGetPGRouteResult =
+        ViewNodeClientCallResult<GetPGRouteResult>;
+    using ViewNodeClientReportGroupStatusResult =
+        ViewNodeClientCallResult<ReportGroupStatusResult>;
 
     struct ViewPeerSyncSnapshot
     {
@@ -197,6 +256,19 @@ namespace viewdemo
         // 它不能绕过 registry merge 语义，也不能修改 Raft membership。
         ViewNodeClientPushPeerViewSnapshotResult PushPeerViewSnapshot(
             const PushPeerViewSnapshotRequest &request,
+            ViewNodeClientCallOptions options = {});
+
+        // 013 Monitor：固定 PG 布局、PG 路由与 Store 角色上报（观测事实，非写资格）。
+        ViewNodeClientGetLayoutResult GetLayout(
+            const GetLayoutRequest &request,
+            ViewNodeClientCallOptions options = {});
+
+        ViewNodeClientGetPGRouteResult GetPGRoute(
+            const GetPGRouteRequest &request,
+            ViewNodeClientCallOptions options = {});
+
+        ViewNodeClientReportGroupStatusResult ReportGroupStatus(
+            const ReportGroupStatusRequest &request,
             ViewNodeClientCallOptions options = {});
 
         [[nodiscard]] std::string_view target_endpoint() const;
