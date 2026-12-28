@@ -119,11 +119,11 @@ description: "Task list for 013 Monitor & PG placement feature"
 
 ### Tests for User Story 4 ⚠️
 
-- [ ] T017 [US4] Extend `tests/test_monitor_pg.cpp` with the Resolver and boundary guard subset: 真实 `ChunkID` 在客户端与 Store 侧 `ComputePgId` 一致；已选举 PG 解析为 `kOk` 且 `data_endpoint`/term 指向 Leader；无上报或仅非 Leader 上报 -> `kNoLeader`；未知 PG -> `kNotFound`；Monitor 停服 -> `kTransportError`；成员为空/hint 不在成员表 -> `kInvalidResponse`；`modules/raft/**` 业务符号 grep 断言（`PgLayout|PgDirectory|PgGroupHost|pg_count` 为 0）与 `raft_core` 链接目标未新增业务 proto 的检查（FR-010, FR-012, SC-001, SC-007）
+- [x] T017 [US4] Extend `tests/test_monitor_pg.cpp` with the Resolver and boundary guard subset: 真实 `ChunkID` 在客户端与 Store 侧 `ComputePgId` 一致；已选举 PG 解析为 `kOk` 且 `data_endpoint`/term 指向 Leader；无上报或仅非 Leader 上报 -> `kNoLeader`；未知 PG -> `kNotFound`；Monitor 停服 -> `kTransportError`；成员为空/hint 不在成员表 -> `kInvalidResponse`；`modules/raft/**` 业务符号 grep 断言（`PgLayout|PgDirectory|PgGroupHost|pg_count` 为 0）与 `raft_core` 链接目标未新增业务 proto 的检查（FR-010, FR-012, SC-001, SC-007）
 
 ### Implementation for User Story 4
 
-- [ ] T018 [US4] Create `modules/view/pg_route_resolver.h` and `modules/view/pg_route_resolver.cpp`, and add to `CMakeLists.txt` (storage_modules): 实现 `PgResolveStatus`、`PgRouteTarget`、`PgRouteResolveResult`、`ResolveRouteByChunkId`（校验 layout -> `ComputePgId` -> `GetPGRoute`）与 `ResolveRouteByPgId`，按 `contracts/pg-route-resolver-api.md` §3 映射状态；严禁 `members[0]` 冒充 Leader、缺 hint 返回成功；不修改上传/下载流程（FR-010, SC-001, SC-003）
+- [x] T018 [US4] Create `modules/view/pg_route_resolver.h` and `modules/view/pg_route_resolver.cpp`, and add to `CMakeLists.txt` (storage_modules): 实现 `PgResolveStatus`、`PgRouteTarget`、`PgRouteResolveResult`、`ResolveRouteByChunkId`（校验 layout -> `ComputePgId` -> `GetPGRoute`）与 `ResolveRouteByPgId`，按 `contracts/pg-route-resolver-api.md` §3 映射状态；严禁 `members[0]` 冒充 Leader、缺 hint 返回成功；不修改上传/下载流程（FR-010, SC-001, SC-003）
 
 **Checkpoint**: `test_monitor_pg` 全部子集在 4 核下通过；US1–US4 全部独立可验收。
 
@@ -133,8 +133,8 @@ description: "Task list for 013 Monitor & PG placement feature"
 
 **Purpose**: 全量回归验收、文档证据与 014 交接。
 
-- [ ] T019 Run 4-core regression and record evidence in `specs/013-monitor-pg/baseline.md`: 构建并运行 `test_pg_layout`、`test_monitor_pg`、`view_node_app`、`storage_node_app`，以及 012 的 7 个新测试（`test_raft_wal_hardstate` 10、`test_raft_replication_concurrency` 7、`test_raft_multi_group` 6、`test_raft_snapshot_stage6` 6、`test_raft_membership_stage7` 6、`test_raft_mock_meta_data` 4、`test_metadata_client_scenario` 23）；把命令、耗时、通过数、已知限制写入 baseline.md 验收段；清理临时测试输出目录（SC-007, SC-008）
-- [ ] T020 Write 014 Data Raft handoff in `specs/013-monitor-pg/baseline.md`（交接节）: 列出用 `DataStateMachine` 替换 `PgPlaceholderStateMachine`、`WriteChunk` 校验 PG/GroupId/Leader 后向本地 `DATA/<pgid>` 提案并在 commit+本地 Apply 持久化后应答、Follower 只 Apply 已提交条目、Client 用 `PgRouteResolver` 单发、Manifest 新 PG 格式与 Meta `CommitObject` 可见性、011 RDMA 对接点，以及未做项（共享监听端口、动态 PG/迁移、监控持久化）与约束（不改 `raft_core`、新测试独立文件、4 核构建）（FR-012, SC-007）
+- [x] T019 Run 4-core regression and record evidence in `specs/013-monitor-pg/baseline.md`: 构建并运行 `test_pg_layout`、`test_monitor_pg`、`view_node_app`、`storage_node_app`，以及 012 的 7 个新测试（`test_raft_wal_hardstate` 10、`test_raft_replication_concurrency` 7、`test_raft_multi_group` 6、`test_raft_snapshot_stage6` 6、`test_raft_membership_stage7` 6、`test_raft_mock_meta_data` 4、`test_metadata_client_scenario` 23）；把命令、耗时、通过数、已知限制写入 baseline.md 验收段；清理临时测试输出目录（SC-007, SC-008）
+- [x] T020 Write 014 Data Raft handoff in `specs/013-monitor-pg/baseline.md`（交接节）: 列出用 `DataStateMachine` 替换 `PgPlaceholderStateMachine`、`WriteChunk` 校验 PG/GroupId/Leader 后向本地 `DATA/<pgid>` 提案并在 commit+本地 Apply 持久化后应答、Follower 只 Apply 已提交条目、Client 用 `PgRouteResolver` 单发、Manifest 新 PG 格式与 Meta `CommitObject` 可见性、011 RDMA 对接点，以及未做项（共享监听端口、动态 PG/迁移、监控持久化）与约束（不改 `raft_core`、新测试独立文件、4 核构建）（FR-012, SC-007）
 
 ---
 

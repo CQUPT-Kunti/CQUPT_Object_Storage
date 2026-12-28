@@ -7,7 +7,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 
 #include <grpcpp/grpcpp.h>
 
@@ -271,7 +270,6 @@ namespace viewdemo
             const ReportGroupStatusRequest &request,
             ViewNodeClientCallOptions options = {});
 
-        [[nodiscard]] std::string_view target_endpoint() const;
         [[nodiscard]] const ViewNodeClientConfig &config() const;
 
     private:

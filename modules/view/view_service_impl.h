@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <string_view>
 
 #include <grpcpp/grpcpp.h>
 
@@ -31,8 +30,6 @@ namespace viewdemo
     class ViewNodeServiceImpl final : public view::ViewNodeService::Service
     {
     public:
-        using NowUnixMsFn = std::function<std::uint64_t()>;
-
         explicit ViewNodeServiceImpl(
             std::shared_ptr<ViewNodeRegistry> registry,
             ViewNodeServiceImplConfig config = {},
@@ -98,9 +95,6 @@ namespace viewdemo
             ::grpc::ServerContext *context,
             const ::view::ReportGroupStatusRequest *request,
             ::view::ReportGroupStatusResponse *response) override;
-
-        [[nodiscard]] const std::shared_ptr<ViewNodeRegistry> &registry() const;
-        [[nodiscard]] const ViewNodeServiceImplConfig &config() const;
 
     private:
         std::shared_ptr<ViewNodeRegistry> registry_;

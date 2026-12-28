@@ -1789,15 +1789,4 @@ namespace viewdemo
                       request->cluster_id());
         return ::grpc::Status::OK;
     }
-
-    const std::shared_ptr<ViewNodeRegistry> &ViewNodeServiceImpl::registry() const
-    {
-        return registry_;
-    }
-
-    const ViewNodeServiceImplConfig &ViewNodeServiceImpl::config() const
-    {
-        return config_;
-    }
-
 } // namespace viewdemo

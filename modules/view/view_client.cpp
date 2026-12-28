@@ -1539,11 +1539,6 @@ namespace viewdemo
         return call_result;
     }
 
-    std::string_view ViewNodeClient::target_endpoint() const
-    {
-        return target_endpoint_;
-    }
-
     const ViewNodeClientConfig &ViewNodeClient::config() const
     {
         return config_;

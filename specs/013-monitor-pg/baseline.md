@@ -283,3 +283,82 @@ gtest_discover_tests(test_pg_layout
 - 状态码：`cluster_id` 不匹配或非成员/`raft_id` 不匹配/缺字段 → `INVALID_ARGUMENT`；未知或越界 `pg_id` → `NOT_FOUND`；同 incarnation 旧 term/旧 sequence 或旧 incarnation → `STALE_IGNORED`；未注入 `PgDirectory` → `UNSUPPORTED`；无 Leader 上报 → `OK` 且不设置 `leader_hint`。
 
 **T003/T004 结论**：契约与测试向量已冻结并记录；`proto/view.proto` 追加完成，4 核编译 `view_proto` 通过；US1–US4 可以开始。
+
+---
+
+## 10. T019 全量验收记录（Phase 7）
+
+**验证时间**: 2026-12-28 ｜ **分支**: `013-monitor-pg` ｜ **约束**: 4 核构建（`taskset -c 0-3`、`--parallel 4`、`TMPDIR=<repo>/build/tmp`）
+
+### 10.1 构建
+
+```bash
+cd /home/yangjilei/Code/C++/CQUPT_Raft
+mkdir -p build/tmp
+TMPDIR=$PWD/build/tmp taskset -c 0-3 cmake -S . -B build -DBUILD_TESTING=ON
+TMPDIR=$PWD/build/tmp taskset -c 0-3 cmake --build build \
+  --target test_pg_layout test_monitor_pg \
+           test_raft_wal_hardstate test_raft_replication_concurrency \
+           test_raft_multi_group test_raft_snapshot_stage6 \
+           test_raft_membership_stage7 test_raft_mock_meta_data \
+           test_metadata_client_scenario \
+           view_node_app storage_node_app \
+  --parallel 4
+```
+
+结果：`configure_exit=0`、`build_exit=0`；两个 app（`view_node_app`、`storage_node_app`）与全部 9 个目标构建通过。`raft_core` 目标未改动（仍只链接 `raft_proto`）。
+
+### 10.2 测试结果
+
+运行方式：`TMPDIR=$PWD/build/tmp taskset -c 0-3 ./build/tests/<target> --gtest_color=no --gtest_brief=1`。
+
+| 目标 | 用例数 | 结果 | gtest 耗时 | 说明 |
+| --- | --- | --- | --- | --- |
+| `test_pg_layout` | 8 | 8/8 PASS | 37 ms（首次）/ 5 ms（复跑） | 013 US1：哈希向量、确定性 PGMap、JSON 往返、非法配置、GroupId 目录名 |
+| `test_monitor_pg` | 22 | 22/22 PASS | 3518 ms（首次），复跑 3 次连续 PASS（1809–1908 ms） | 013 US2–US4：Monitor 11 + Store 集成 2 + Resolver 6 + 边界守护 2 + 占位状态机 1 |
+| `test_raft_wal_hardstate` | 10 | 10/10 PASS | 1076 ms | 012 回归 |
+| `test_raft_replication_concurrency` | 7 | 7/7 PASS | 4611 ms | 012 回归 |
+| `test_raft_multi_group` | 6 | 6/6 PASS | 7202 ms | 012 回归 |
+| `test_raft_snapshot_stage6` | 6 | 6/6 PASS | 1956 ms | 012 回归 |
+| `test_raft_membership_stage7` | 6 | 6/6 PASS（复跑） | 16.3–18.7 s（4 次连续通过） | 012 回归；首次全量运行曾 1 次偶发失败，见 §10.3 |
+| `test_raft_mock_meta_data` | 4 | 4/4 PASS | 2388 ms | 012 回归 |
+| `test_metadata_client_scenario` | 23 | 23/23 PASS | 9460 ms | 012 回归 |
+
+合计：013 新增测试 **30 项全绿**；012 新测试 **62 项**在复跑中全绿（总计 92 项）。
+
+临时测试输出：`test_monitor_pg` 的临时目录改为进程退出时自动清理（`atexit`），历史遗留的 `build/tmp/cqupt_*` 目录已清理完毕（验收结束时残留 0 个）。
+
+### 10.3 已知限制 / 风险
+
+1. **012 `test_raft_membership_stage7` 时序敏感（未修，属 013 范围外）**：首次全量运行中 `SnapshotInstallCarriesMembershipToJoiningLearner` 因 “lost leadership during membership change” 失败（rc=134，析构阶段 `terminate`）；单独重跑 1 次在 `ProposeText(*leader, "before-join")` 偶发失败；随后连续 4 次单独运行均 6/6 通过。短选举超时下对 CPU 抖动敏感；013 不改 `raft_core` 与 012 测试，留给 Core/测试后续调优。
+2. **端口规模**：每个 `(pgid, member)` 一个 Raft 监听端口（`pg_count × storage_nodes`）；共享监听端口未做（见 `plan.md` Complexity Tracking）。
+3. **Monitor 观测表内存态**：重启后布局仍在，Leader hint 需 Store 重报恢复，不伪造 Leader。
+4. **单 PG 失败隔离**：建组前校验本地 `raft_address` 格式；若端口被占用导致 `RaftNode::Start()` 抛异常，012 Core 的 `Start()` 失败清理路径存在已知析构 `std::terminate` 风险，013 未修改 Core，后续单独修复。
+
+---
+
+## 11. T020 014 Data Raft 交接
+
+**交接时间**: 2026-12-28 ｜ **目标**：把 013 的占位 `DATA/<pgid>` Raft 组升级为真实 Data Raft 写入链路。
+
+### 11.1 接入点
+
+- **状态机替换**：`modules/store/raft/pg_group_host.cpp` 中 `PgPlaceholderStateMachine` → 新的 `DataStateMachine`（实现 `raftdemo::IStateMachine`，构造/持有所在 PG 的 `ChunkStore` 或写入适配器）；`GroupIdForPg(pgid)` 仍是 `PGID -> GroupId{kGroupTypeData, pgid}` 的唯一映射，不改 `raft_core`。
+- **`WriteChunk` 链路**：Store 收到写请求后校验 `pg_id == ComputePgId(chunk_id, pg_count)`、本地属于该 PG 且为该组成员；将业务命令（不透明二进制 payload）向本地 `DATA/<pgid>` 组提案；等待 **Raft Commit + 本地 Apply 持久化完成** 后才应答；Follower 只应用已提交条目，且只由该组 Leader 处理写/路由请求。
+- **Client 单发路由**：Client 用 `ViewNodeClient::GetLayout` 获取布局 + `viewdemo::ResolveRouteByChunkId` 解析当前 Leader 的 `data_endpoint`（`kOk` 才发；`kNoLeader`/`kNotFound`/`kTransportError`/`kInvalidResponse` 分别重查 Monitor 或退避），按 `data_endpoint` 单发写请求，不再按副本列表猜测节点。
+- **状态机持久化**：`DataStateMachine::Apply` 写入 ChunkStore/落盘并保证幂等；`SaveSnapshot/LoadSnapshot` 覆盖 PG 的 chunk 元数据与已应用边界，沿用 012 的“快照 + WAL 后缀”恢复与安全压缩门禁（`last_applied_` 不作为已恢复内存）。
+
+### 11.2 Manifest 与可见性
+
+- 新 PG 格式 Manifest 由 014 定义；旧副本列表 `ChunkRef{replica_nodes}`、`CommitObject`、Metadata 可见性语义保持不变，013 未改 `proto/common.proto` 与 `MetadataStateMachine`。
+- 写入应答 ≠ COMMITTED：对象可见性仍由 Metadata `CommitObject` 达成；Client 在上传完成后照旧走 `CommitObject`。
+
+### 11.3 011 RDMA 对接点
+
+- 013 固定 PGMap 已为每个成员提供 `raft_address` 与 `data_endpoint`；`storage_node_app` 保留 `CQUPT_RDMA_ENABLED` 下的 `StorageRdmaService` / `RdmaServer` 启停点。
+- 后续 RDMA 地址字段按 011 计划扩展，不改变 013 的 `PgLayout` / `GetLayout` / `GetPGRoute` 契约与 `PgRouteResolver` 状态映射。
+
+### 11.4 未做项与约束
+
+- 未做项：共享监听端口、动态 PG 建删/迁移、Monitor 观测表持久化、`DataStateMachine` / `WriteChunk` / 新 Manifest 格式本身（均属 014 或后续 Core 演进）。
+- 约束：不改 `raft_core`（源码无 `PgLayout|PgDirectory|PgGroupHost|pg_count`，链接仅 `raft_proto`，见 `BoundaryGuardTest`）；新测试独立文件（`tests/test_pg_layout.cpp`、`tests/test_monitor_pg.cpp`），不维护旧测试；4 核构建/测试命令见 §5、§10.1。

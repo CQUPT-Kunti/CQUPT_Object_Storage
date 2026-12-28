@@ -1364,6 +1364,11 @@ target_include_directories(test_monitor_pg
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
+target_compile_definitions(test_monitor_pg
+  PRIVATE
+    RAFT_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
+)
+
 gtest_discover_tests(test_monitor_pg
   DISCOVERY_TIMEOUT 60
   DISCOVERY_MODE PRE_TEST

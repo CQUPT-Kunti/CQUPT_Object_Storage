@@ -476,6 +476,7 @@ set(RAFT_008_PLANNED_CORE_SOURCES
   modules/view/view_service_impl.cpp
   modules/view/view_client.cpp
   modules/view/pg_directory.cpp
+  modules/view/pg_route_resolver.cpp
   modules/store/raft/pg_placeholder_state_machine.cpp
   modules/store/raft/pg_group_host.cpp
   modules/store/transfer/object_transfer.cpp

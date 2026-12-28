@@ -37,7 +37,6 @@ namespace storedemo
         std::string role;
         std::uint64_t term{0};
         std::int32_t leader_id{-1};
-        std::string leader_address;
     };
 
     struct GroupHostDiagnostic

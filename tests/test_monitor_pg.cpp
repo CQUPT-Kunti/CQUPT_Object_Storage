@@ -8,8 +8,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -24,6 +26,7 @@
 #include "store/raft/pg_group_host.h"
 #include "store/raft/pg_placeholder_state_machine.h"
 #include "view/pg_directory.h"
+#include "view/pg_route_resolver.h"
 #include "view/view_client.h"
 #include "view/view_registry.h"
 #include "view/view_service_impl.h"
@@ -141,10 +144,16 @@ namespace
 
         ~RunningMonitor()
         {
+            Stop();
+        }
+
+        void Stop()
+        {
             if (server_ != nullptr)
             {
                 server_->Shutdown();
                 server_->Wait();
+                server_.reset();
             }
         }
 
@@ -602,8 +611,29 @@ namespace
         return ports;
     }
 
+    std::vector<std::string> &TempDirs()
+    {
+        static std::vector<std::string> dirs;
+        return dirs;
+    }
+
+    void CleanupTempDirs()
+    {
+        for (const auto &dir : TempDirs())
+        {
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    }
+
     std::string MakeTempDir(const std::string &name)
     {
+        static const bool cleanup_registered = []() {
+            TempDirs();
+            std::atexit(CleanupTempDirs);
+            return true;
+        }();
+        static_cast<void>(cleanup_registered);
         static std::atomic<std::uint64_t> sequence{0};
         const auto stamp =
             std::chrono::steady_clock::now().time_since_epoch().count();
@@ -614,6 +644,7 @@ namespace
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir, ec);
+        TempDirs().push_back(dir.string());
         return dir.string();
     }
 
@@ -914,9 +945,9 @@ namespace
             options.local_store_id = store_id;
             options.data_root = std::filesystem::path(roots.back()) / "raft";
             options.heartbeat_interval = std::chrono::milliseconds(50);
-            options.election_timeout_min = std::chrono::milliseconds(150);
-            options.election_timeout_max = std::chrono::milliseconds(350);
-            options.rpc_deadline = std::chrono::milliseconds(150);
+            options.election_timeout_min = std::chrono::milliseconds(500);
+            options.election_timeout_max = std::chrono::milliseconds(1000);
+            options.rpc_deadline = std::chrono::milliseconds(200);
 
             hosts.push_back(
                 std::make_unique<storedemo::PgGroupHost>(std::move(options)));
@@ -958,9 +989,32 @@ namespace
         auto &client = monitor.client();
 
         std::vector<std::uint64_t> sequences(kReplicaCount, 1);
-        ReportAllHostStatuses(client, layout, hosts, &sequences, "inc-a");
-        const auto initial_route = FetchRoute(client, layout.cluster_id, 0);
+        auto report_until_route_matches =
+            [&](const std::uint64_t min_term,
+                std::optional<LeaderPick> *leader_out) -> std::optional<PgRoute>
+        {
+            for (int attempt = 0; attempt < 20; ++attempt)
+            {
+                ReportAllHostStatuses(client, layout, hosts, &sequences, "inc-a");
+                const auto leader = FindUniqueLeader(layout, hosts, 0, min_term);
+                const auto route = FetchRoute(client, layout.cluster_id, 0);
+                if (leader.has_value() && route.has_value() &&
+                    route->has_leader_hint() &&
+                    route->leader_hint->store_id == leader->store_id &&
+                    route->leader_hint->raft_id == leader->raft_id &&
+                    route->leader_hint->observed_term == leader->term)
+                {
+                    *leader_out = leader;
+                    return route;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            return std::nullopt;
+        };
+
+        const auto initial_route = report_until_route_matches(1, &pg0_leader);
         ASSERT_TRUE(initial_route.has_value());
+        ASSERT_TRUE(pg0_leader.has_value());
         ASSERT_TRUE(initial_route->has_leader_hint());
         EXPECT_EQ(initial_route->leader_hint->store_id, pg0_leader->store_id);
         EXPECT_EQ(initial_route->leader_hint->raft_id, pg0_leader->raft_id);
@@ -1045,11 +1099,10 @@ namespace
                 return new_leader.has_value();
             },
             std::chrono::seconds(10)));
-        EXPECT_NE(new_leader->store_id, old_leader.store_id);
-
-        ReportAllHostStatuses(client, layout, hosts, &sequences, "inc-a");
         const auto failed_over_route =
-            FetchRoute(client, layout.cluster_id, 0);
+            report_until_route_matches(old_leader.term + 1, &new_leader);
+        ASSERT_TRUE(new_leader.has_value());
+        EXPECT_NE(new_leader->store_id, old_leader.store_id);
         ASSERT_TRUE(failed_over_route.has_value());
         ASSERT_TRUE(failed_over_route->has_leader_hint());
         EXPECT_EQ(failed_over_route->leader_hint->store_id,
@@ -1164,5 +1217,266 @@ namespace
         host.Stop();
         host.Stop();
         EXPECT_TRUE(host.LocalStatuses().empty());
+    }
+
+    // ---------------- Client route resolver tests ----------------
+
+    class FakeRouteService final : public view::ViewNodeService::Service
+    {
+    public:
+        view::GetPGRouteResponse response;
+
+        ::grpc::Status GetPGRoute(::grpc::ServerContext *,
+                                  const ::view::GetPGRouteRequest *,
+                                  ::view::GetPGRouteResponse *out) override
+        {
+            *out = response;
+            return ::grpc::Status::OK;
+        }
+    };
+
+    std::string ReadTextFile(const std::filesystem::path &path)
+    {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in),
+                           std::istreambuf_iterator<char>());
+    }
+
+    TEST(PgRouteResolverTest, ResolvesLeaderByChunkIdAndPgId)
+    {
+        const auto layout = MakeLayout();
+        auto directory = std::make_shared<PgDirectory>(layout);
+        RunningMonitor monitor(MakeRegistry(), directory);
+        auto &client = monitor.client();
+
+        const auto layout_call = client.GetLayout(GetLayoutRequest{
+            .request_id = "resolver-layout",
+            .cluster_id = kClusterId});
+        ASSERT_TRUE(layout_call.transport_ok())
+            << layout_call.rpc.grpc_error_message;
+        ASSERT_TRUE(layout_call.result.ok())
+            << layout_call.result.summary.message;
+        const auto &layout_info = layout_call.result.layout;
+        ASSERT_EQ(layout_info.pg_count, layout.pg_count);
+        ASSERT_EQ(layout_info.hash_version, clusterdemo::kPgHashVersionV1);
+
+        const std::string chunk_id = "objA~1~0";
+        std::uint32_t expected_pg_id = 0;
+        ASSERT_EQ(clusterdemo::ComputePgId(chunk_id, layout.pg_count,
+                                           &expected_pg_id),
+                  clusterdemo::PgLayoutStatus::kOk);
+
+        const auto &leader = layout.groups[expected_pg_id].members[0];
+        ASSERT_EQ(directory->Report(PgGroupStatusReport{
+                      .cluster_id = kClusterId,
+                      .store_id = leader.store_id,
+                      .raft_id = leader.raft_id,
+                      .incarnation_id = "inc-leader",
+                      .sequence = 1,
+                      .pg_id = expected_pg_id,
+                      .role = PgGroupRole::kLeader,
+                      .term = 5,
+                      .observed_at_unix_ms = 1000}),
+                  PgReportStatus::kAccepted);
+
+        const auto by_chunk = viewdemo::ResolveRouteByChunkId(
+            client, kClusterId, chunk_id, layout_info);
+        ASSERT_TRUE(by_chunk.ok()) << by_chunk.message;
+        EXPECT_EQ(by_chunk.target.pg_id, expected_pg_id);
+        EXPECT_EQ(by_chunk.target.store_id, leader.store_id);
+        EXPECT_EQ(by_chunk.target.raft_id, leader.raft_id);
+        EXPECT_EQ(by_chunk.target.data_endpoint, leader.data_endpoint);
+        EXPECT_EQ(by_chunk.target.term, 5U);
+        EXPECT_EQ(by_chunk.target.map_epoch, kMapEpoch);
+        ASSERT_EQ(by_chunk.target.members.size(), kReplicaCount);
+
+        const auto by_pg = viewdemo::ResolveRouteByPgId(client, kClusterId,
+                                                        expected_pg_id);
+        ASSERT_TRUE(by_pg.ok()) << by_pg.message;
+        EXPECT_EQ(by_pg.target.pg_id, expected_pg_id);
+        EXPECT_EQ(by_pg.target.store_id, leader.store_id);
+        EXPECT_EQ(by_pg.target.raft_id, leader.raft_id);
+        EXPECT_EQ(by_pg.target.data_endpoint, leader.data_endpoint);
+        EXPECT_EQ(by_pg.target.term, 5U);
+        EXPECT_EQ(by_pg.target.map_epoch, kMapEpoch);
+    }
+
+    TEST(PgRouteResolverTest, ReturnsNoLeaderWithoutFakingMembers)
+    {
+        const auto layout = MakeLayout();
+        auto directory = std::make_shared<PgDirectory>(layout);
+        RunningMonitor monitor(MakeRegistry(), directory);
+        auto &client = monitor.client();
+
+        const auto no_report =
+            viewdemo::ResolveRouteByPgId(client, kClusterId, 0);
+        EXPECT_EQ(no_report.status, viewdemo::PgResolveStatus::kNoLeader);
+        EXPECT_FALSE(no_report.ok());
+        EXPECT_TRUE(no_report.target.store_id.empty());
+
+        ASSERT_EQ(directory->Report(MakeReport(layout, 0, 0, "inc-a", 1,
+                                               PgGroupRole::kFollower, 2)),
+                  PgReportStatus::kAccepted);
+        ASSERT_EQ(directory->Report(MakeReport(layout, 0, 1, "inc-a", 1,
+                                               PgGroupRole::kCandidate, 3)),
+                  PgReportStatus::kAccepted);
+
+        const auto only_non_leaders =
+            viewdemo::ResolveRouteByPgId(client, kClusterId, 0);
+        EXPECT_EQ(only_non_leaders.status,
+                  viewdemo::PgResolveStatus::kNoLeader);
+        EXPECT_TRUE(only_non_leaders.target.store_id.empty());
+        EXPECT_EQ(only_non_leaders.target.members.size(), kReplicaCount);
+    }
+
+    TEST(PgRouteResolverTest, UnknownPgReturnsNotFound)
+    {
+        const auto layout = MakeLayout();
+        auto directory = std::make_shared<PgDirectory>(layout);
+        RunningMonitor monitor(MakeRegistry(), directory);
+        auto &client = monitor.client();
+
+        const auto unknown =
+            viewdemo::ResolveRouteByPgId(client, kClusterId, kPgCount);
+        EXPECT_EQ(unknown.status, viewdemo::PgResolveStatus::kNotFound);
+        EXPECT_TRUE(unknown.target.store_id.empty());
+    }
+
+    TEST(PgRouteResolverTest, StoppedMonitorReturnsTransportError)
+    {
+        const auto layout = MakeLayout();
+        auto directory = std::make_shared<PgDirectory>(layout);
+        RunningMonitor monitor(MakeRegistry(), directory);
+        monitor.Stop();
+
+        const auto result =
+            viewdemo::ResolveRouteByPgId(monitor.client(), kClusterId, 0);
+        EXPECT_EQ(result.status, viewdemo::PgResolveStatus::kTransportError);
+    }
+
+    TEST(PgRouteResolverTest, InvalidResponsesMapToInvalidResponse)
+    {
+        FakeRouteService fake;
+        grpc::ServerBuilder builder;
+        int selected_port = 0;
+        builder.AddListeningPort("127.0.0.1:0",
+                                 grpc::InsecureServerCredentials(),
+                                 &selected_port);
+        builder.RegisterService(&fake);
+        auto server = builder.BuildAndStart();
+        ASSERT_NE(server, nullptr);
+        ASSERT_GT(selected_port, 0);
+
+        const std::string endpoint =
+            "127.0.0.1:" + std::to_string(selected_port);
+        auto channel =
+            grpc::CreateChannel(endpoint, grpc::InsecureChannelCredentials());
+        ViewNodeClient client(
+            std::move(channel), endpoint,
+            viewdemo::ViewNodeClientConfig{
+                .discovery_timeout = std::chrono::milliseconds(1000),
+                .wait_for_ready = true});
+
+        // 空成员表。
+        fake.response = view::GetPGRouteResponse{};
+        fake.response.mutable_summary()->set_code(
+            view::VIEW_NODE_STATUS_CODE_OK);
+        EXPECT_EQ(viewdemo::ResolveRouteByPgId(client, kClusterId, 0).status,
+                  viewdemo::PgResolveStatus::kInvalidResponse);
+
+        // Leader hint 不在成员表。
+        auto &response = fake.response;
+        response.set_map_epoch(kMapEpoch);
+        auto *member = response.add_members();
+        member->set_store_id("store-0");
+        member->set_raft_id(1);
+        member->set_data_endpoint("127.0.0.1:11000");
+        member->set_raft_address("127.0.0.1:20000");
+        auto *hint = response.mutable_leader_hint();
+        hint->set_store_id("store-9");
+        hint->set_raft_id(99);
+        hint->set_observed_term(5);
+        EXPECT_EQ(viewdemo::ResolveRouteByPgId(client, kClusterId, 0).status,
+                  viewdemo::PgResolveStatus::kInvalidResponse);
+
+        // 非法 layout 与非法 ChunkID 不发起 RPC。
+        PgLayoutInfo invalid_layout;
+        invalid_layout.pg_count = 0;
+        invalid_layout.hash_version = clusterdemo::kPgHashVersionV1;
+        EXPECT_EQ(viewdemo::ResolveRouteByChunkId(client, kClusterId, "objA~1~0",
+                                                  invalid_layout).status,
+                  viewdemo::PgResolveStatus::kInvalidResponse);
+
+        PgLayoutInfo valid_layout;
+        valid_layout.cluster_id = kClusterId;
+        valid_layout.pg_count = kPgCount;
+        valid_layout.hash_version = clusterdemo::kPgHashVersionV1;
+        EXPECT_EQ(viewdemo::ResolveRouteByChunkId(client, kClusterId, "",
+                                                  valid_layout).status,
+                  viewdemo::PgResolveStatus::kInvalidResponse);
+
+        server->Shutdown();
+        server->Wait();
+    }
+
+    TEST(PgRouteResolverTest, UnsupportedMonitorMapsToInvalidResponse)
+    {
+        RunningMonitor monitor(MakeRegistry(), nullptr);
+        EXPECT_EQ(
+            viewdemo::ResolveRouteByPgId(monitor.client(), kClusterId, 0).status,
+            viewdemo::PgResolveStatus::kInvalidResponse);
+    }
+
+    // ---------------- Boundary guard tests ----------------
+
+    TEST(BoundaryGuardTest, RaftCoreStaysFreeOfMonitorAndPgSymbols)
+    {
+        const std::filesystem::path root(RAFT_SOURCE_ROOT);
+        ASSERT_TRUE(std::filesystem::is_directory(root / "modules" / "raft"));
+
+        const std::vector<std::string> forbidden = {
+            "PgLayout", "PgDirectory", "PgGroupHost", "pg_count"};
+        std::size_t scanned = 0;
+        for (const auto &entry : std::filesystem::recursive_directory_iterator(
+                 root / "modules" / "raft"))
+        {
+            if (!entry.is_regular_file())
+            {
+                continue;
+            }
+            const auto extension = entry.path().extension();
+            if (extension != ".h" && extension != ".cpp")
+            {
+                continue;
+            }
+            ++scanned;
+            const auto content = ReadTextFile(entry.path());
+            for (const auto &symbol : forbidden)
+            {
+                EXPECT_EQ(content.find(symbol), std::string::npos)
+                    << entry.path().string() << " contains " << symbol;
+            }
+        }
+        EXPECT_GT(scanned, 10U);
+    }
+
+    TEST(BoundaryGuardTest, RaftCoreLinksOnlyConsensusProto)
+    {
+        const std::filesystem::path root(RAFT_SOURCE_ROOT);
+        const std::string cmake = ReadTextFile(root / "CMakeLists.txt");
+        const std::size_t begin =
+            cmake.find("target_link_libraries(raft_core");
+        ASSERT_NE(begin, std::string::npos);
+        const std::size_t end = cmake.find(')', begin);
+        ASSERT_NE(end, std::string::npos);
+        const std::string block = cmake.substr(begin, end - begin);
+        EXPECT_NE(block.find("raft_proto"), std::string::npos);
+        for (const std::string &banned :
+             {"view_proto", "metadata_proto", "storage_node_proto",
+              "raft_metadata_app", "storage_modules"})
+        {
+            EXPECT_EQ(block.find(banned), std::string::npos)
+                << "raft_core must not link " << banned;
+        }
     }
 } // namespace

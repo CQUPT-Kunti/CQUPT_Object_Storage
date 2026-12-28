@@ -40,7 +40,7 @@ struct PgRouteResolveResult {
 PgRouteResolveResult ResolveRouteByChunkId(ViewNodeClient &client,
                                            const std::string &cluster_id,
                                            std::string_view chunk_id,
-                                           const clusterdemo::PgLayoutMessage &layout);
+                                           const PgLayoutInfo &layout);
 
 PgRouteResolveResult ResolveRouteByPgId(ViewNodeClient &client,
                                         const std::string &cluster_id,
@@ -48,7 +48,7 @@ PgRouteResolveResult ResolveRouteByPgId(ViewNodeClient &client,
 }
 ```
 
-> 注：`PgLayoutMessage` 在客户端库中为视图类型；实现可在 `ViewNodeClient::GetLayout` 的结果上构造，字段与 proto 一致。
+> 注：`PgLayoutInfo` 即 `ViewNodeClient::GetLayout` 返回的布局视图类型（字段与 proto 一致）。
 
 ## 3. 解析流程与状态映射
 

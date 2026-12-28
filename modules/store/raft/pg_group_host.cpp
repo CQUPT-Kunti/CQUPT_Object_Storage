@@ -185,8 +185,7 @@ namespace storedemo
                 .group_id = group.group_id,
                 .role = snapshot.role,
                 .term = snapshot.term,
-                .leader_id = snapshot.leader_id,
-                .leader_address = snapshot.leader_address});
+                .leader_id = snapshot.leader_id});
         }
         return statuses;
     }
