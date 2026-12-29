@@ -220,5 +220,5 @@ CTEST_PARALLEL_LEVEL=1 ./test.sh --group all
 <!-- SPECKIT START -->
 For additional context about technologies to be used, project structure,
 shell commands, and other important information, read
-`specs/013-monitor-pg/plan.md`
+`specs/014-data-raft/plan.md`
 <!-- SPECKIT END -->
