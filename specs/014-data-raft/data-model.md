@@ -159,7 +159,7 @@ struct DataWriteOutcome {
 };
 ```
 
-> 说明：`group_id` 在 `WriteChunkResponse` 中为字符串，契约固定为 `std::to_string(GroupId.group_id)`（`kGroupTypeData` 类型码由 `GroupId` 定义）；`pg_id` 单独字段已足够定位。实现时以契约 `data-write-api.md` 为准。
+> 说明：`group_id` 固定为规范字符串 `raftdemo::GroupIdToString(PgGroupHost::GroupIdForPg(pg_id))`，即 `"DATA/<pgid>"`（如 `DATA/2`），见契约 `data-write-api.md` §2/§3。
 
 ### 3.2 校验顺序与拒绝条件
 
@@ -211,7 +211,7 @@ Received -> Validate(PG/Identity/Size/Checksum) -> LeaderCheck
 | `StorageNodeStatusCode` | `STORAGE_NODE_STATUS_CODE_NOT_LEADER` | 16 | 仅追加；C++ `StorageNodeStatusCode::kNotLeader = 15` |
 | `WriteChunkRequest` | `optional uint32 pg_id` | 13 | 请求声明 PG；未设置时按 `ChunkID` 计算；设置时必须与计算值一致 |
 | `WriteChunkResponse` | `uint32 pg_id` | 7 | 计算/确认的 PG |
-| | `string group_id` | 8 | 组标识字符串（`GroupId` 数值十进制，见契约） |
+| | `string group_id` | 8 | 规范组标识 `"DATA/<pgid>"`（`GroupIdToString`） |
 | | `uint64 log_index` | 9 | 组内 Raft 日志索引 |
 | | `uint64 term` | 10 | 提交任期 |
 | | `string leader_store_id` | 11 | 非 Leader 时的 Leader 提示 |
@@ -292,10 +292,10 @@ struct ObjectRecord {
 ### 5.4 Meta 文本命令与快照兼容
 
 - 文本命令新增可选 key：`target_chunk_N_pg_id`（有值才写）、`target_manifest_version`、`target_chunk_size`、`target_hash_version`、`target_map_epoch`（有值才写）；解析缺失即 nullopt。旧命令文本仍按 legacy 解析。
-- Meta 快照版本 `kMetadataStateMachineSnapshotVersion` 3 → 4：
-  - v4 写入：`WriteChunkRef` 末尾追加 `u8 has_pg_id` +（有值则 `u32 pg_id`）；`WriteObjectRecord` 末尾追加 `has_manifest_version + u32`、`has_chunk_size + u64`、`has_hash_version + u32`、`has_map_epoch + u64`。
-  - 读取：v3 按既有布局读取，新字段保持 nullopt（legacy）；v4 按新布局读取；其他版本 `kVersionMismatch`。
-  - 快照写入仍原子 temp+rename；状态机重启测试覆盖 v3 快照加载后 legacy 对象可读。
+- Meta 快照版本 `kMetadataStateMachineSnapshotVersion` 2 → 3（现状代码为 v2）：
+  - v3 写入：`WriteChunkRef` 末尾追加 `u8 has_pg_id` +（有值则 `u32 pg_id`）；`WriteObjectRecord` 末尾追加 `has_manifest_version + u32`、`has_chunk_size + u64`、`has_hash_version + u32`、`has_map_epoch + u64`。
+  - 读取：v2 按既有布局读取，新字段保持 nullopt（legacy）；v3 按新布局读取；其他版本 `kVersionMismatch`。
+  - 快照写入仍原子 temp+rename；状态机重启测试覆盖 v2 快照加载后 legacy 对象可读。
 
 ## 6. Client 单发实体（`modules/store/transfer/pg_object_transfer.h`）
 

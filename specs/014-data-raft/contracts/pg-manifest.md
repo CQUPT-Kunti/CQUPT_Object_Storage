@@ -81,11 +81,11 @@ else:                                    INVALID
   - 旧命令文本（无新 key）解析结果与 013 完全一致。
 - 命令相等/指纹（如实现有比较/序列化指纹）：把新字段纳入，确保幂等指纹区分 v1/v2 清单差异；具体在 `metadata_command.cpp` 现有 `Append*`/比较函数处同步。
 - 状态机快照（`metadata_state_machine.cpp`）：
-  - `kMetadataStateMachineSnapshotVersion` 3 → 4。
-  - `WriteChunkRef` 末尾追加 `uint8 has_pg_id` + 有值则 `uint32 pg_id`；`ReadChunkRef` 按版本参数读取（v3 不读新字段，v4 读）。
+  - `kMetadataStateMachineSnapshotVersion` 2 → 3（现状代码为 v2）。
+  - `WriteChunkRef` 末尾追加 `uint8 has_pg_id` + 有值则 `uint32 pg_id`；`ReadChunkRef` 按版本参数读取（v2 不读新字段，v3 读）。
   - `WriteObjectRecord` 末尾追加 4 组 `uint8 has + value`；`ReadObjectRecord` 同理按版本读取。
-  - `LoadSnapshot` 接受 v3（新字段 nullopt）与 v4；其他版本 `kVersionMismatch`；`SaveSnapshot` 只写 v4。
-  - `chunk_ref_index_` 保存的 `ChunkRef` 包含 `pg_id` 与 v2 字段来源的 ObjectRecord 一致性校验（恢复时既有 `ValidateRestoredState` 逻辑扩展：legacy 允许空 `pg_id`，v2 要求对象 4 字段且块 `pg_id` 已设置；旧 v3 快照按 legacy 校验）。
+  - `LoadSnapshot` 接受 v2（新字段 nullopt）与 v3；其他版本 `kVersionMismatch`；`SaveSnapshot` 只写 v3。
+  - `chunk_ref_index_` 保存的 `ChunkRef` 包含 `pg_id` 与 v2 字段来源的 ObjectRecord 一致性校验（恢复时既有 `ValidateRestoredState` 逻辑扩展：legacy 允许空 `pg_id`，v2 要求对象 4 字段且块 `pg_id` 已设置；旧 v2 快照按 legacy 校验）。
 
 ## 5. 服务层字段透传（`metadata_service_impl.cpp`）
 
@@ -97,5 +97,5 @@ else:                                    INVALID
 
 1. 013 前生成的 legacy manifest（`ChunkRef{chunk_id,offset,size,replica_nodes,checksum}`）经 proto/命令/快照往返后逐字段相等，且 `has_manifest_version()==false`、`has_pg_id()==false`。
 2. PG 0：`ChunkRef.pg_id=0` 经 proto/命令/快照往返保持 `has_pg_id()==true && pg_id()==0`，Meta 校验通过并按 PG 0 记录。
-3. 旧 v3 Meta 快照可被 v4 读取加载，legacy 对象下载不退化。
+3. 旧 v2 Meta 快照可被 v3 读取加载，legacy 对象下载不退化。
 4. 校验矩阵中任一项不满足时 `CommitObject` 拒绝（Command/Service 返回 INVALID_ARGUMENT 或 Apply 拒绝 STATE_CONFLICT），对象保持 PENDING/不可见。

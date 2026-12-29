@@ -102,7 +102,7 @@ modules/raft/metadata_app/              # 仅 Metadata 业务层，不触碰纯 
 ├── metadata_records.h                  # 扩展：ChunkRef.pg_id、ObjectRecord manifest_*
 ├── metadata_command.h / .cpp           # 扩展：命令编解码、ValidateMetadataCommand 清单结构校验
 ├── metadata_service_impl.cpp           # 接线：CommitObject/Head/List 拷贝新字段
-└── metadata_state_machine.cpp          # 扩展：Apply 校验与写入、chunk_ref_index、快照 v4（兼容 v3）
+└── metadata_state_machine.cpp          # 扩展：Apply 校验与写入、chunk_ref_index、快照 v3（兼容 v2）
 
 apps/
 ├── storage_node_app.cpp                # 接线：chunk_store 注入 PgGroupHost，构造 Gateway 注入 Service
@@ -125,7 +125,7 @@ AGENTS.md / .specify/feature.json       # SPECKIT 上下文指向 014 plan
 | 新客户端编排 `PgObjectTransfer` 与旧 `ObjectTransfer` 并存（旧上传入口不再被 app 调用） | 旧 `ObjectTransfer` 4400+ 行与扇出语义耦合，直接改造风险高；014 授权不清理旧代码 | 直接改 `ObjectTransfer` 需同时改其计划/校验/多副本状态与测试，改动面与风险远大于新建紧凑模块；旧代码清理留 015/阶段 8 |
 | Data 组 `max_entry_bytes = chunk_size + 4 KiB` | 4 MiB 满块编码后略超默认 4 MiB 上限；必须允许满块写 | 改默认 `RaftLimits` 会影响所有组；按组配置是 012 已设计的机制 |
 | Flag `pg_id` 使用 proto3 `optional` | 需要区分“未携带”和“PG 0” | scalar 默认 0 无法区分 PG 0 与未填；旧格式兼容也依赖存在性 |
-| Meta 快照版本从 v3 升级到 v4，同时读 v3 | 新字段需要持久化；旧快照仍需可恢复 | 只写新字段不改版本会破坏旧快照解析；双版本读取成本低 |
+| Meta 快照版本从 v2 升级到 v3，同时读 v2 | 新字段需要持久化；旧快照仍需可恢复 | 只写新字段不改版本会破坏旧快照解析；双版本读取成本低 |
 
 ## 详细设计
 
@@ -160,7 +160,7 @@ AGENTS.md / .specify/feature.json       # SPECKIT 上下文指向 014 plan
 - `proto/common.proto`: `ChunkRef` 追加 `optional uint32 pg_id = 6;`；`ObjectRecord` 追加 `optional uint32 manifest_version = 12; optional uint64 chunk_size = 13; optional uint32 hash_version = 14; optional uint64 map_epoch = 15;`。
 - `proto/metadata.proto`: `CommitObjectRequest` 追加同 4 个 object-level 字段（10–13）。
 - 识别规则：`manifest_version == 1` 为新 PG 格式，要求对象级 4 字段齐全、每个 `ChunkRef` 设置 `pg_id`（可为 0）、不要求 `replica_nodes`；未设置 `manifest_version` 为 legacy，要求 `replica_nodes` 非空（沿用旧规则），忽略新字段。
-- `metadata_records`/`metadata_command`: 文本命令追加可选 key（`target_chunk_N_pg_id`、`target_manifest_version`、`target_chunk_size`、`target_hash_version`、`target_map_epoch`）；缺 key 即 legacy；快照 v4 写入可选字段，读取兼容 v3（缺失字段按 legacy/nullopt）。
+- `metadata_records`/`metadata_command`: 文本命令追加可选 key（`target_chunk_N_pg_id`、`target_manifest_version`、`target_chunk_size`、`target_hash_version`、`target_map_epoch`）；缺 key 即 legacy；快照 v3 写入可选字段，读取兼容 v2（缺失字段按 legacy/nullopt）。
 - `ValidateMetadataCommand` 与状态机 `Apply`：补齐缺块/非连续/重复 `chunk_index`/重复 `chunk_id`/偏移重叠或越界/`chunk_id` 与 `object_id/version/chunk_index` 不一致/尺寸求和≠对象大小/摘要格式非法/非法 v2 字段/legacy 空 `replica_nodes`；状态机额外核对 `object_id/version` 与 PENDING 记录一致；拒绝时不发布对象。
 - `MetadataServiceImpl`：CommitObject/Head/List 把新字段在 proto 与业务记录间透传。
 
@@ -210,7 +210,7 @@ AGENTS.md / .specify/feature.json       # SPECKIT 上下文指向 014 plan
 | 风险 / 未决点 | 当前处理 |
 | --- | --- |
 | Data 组按 PG 独立监听端口（013 现状），端口数 = `pg_count × storage_count` | 沿用 013；不扩范围；共享端口留 Core 演进 |
-| Meta 快照版本升级 | v4 写入新字段，读取兼容 v3；`test_data_raft` 覆盖旧快照加载 |
+| Meta 快照版本升级 | v3 写入新字段，读取兼容 v2；`test_data_raft` 覆盖旧快照加载 |
 | 旧 `ObjectTransfer` 与新 `PgObjectTransfer` 并存 | app 切到新路径；旧类保留到 015/阶段 8 清理，不维护旧测试 |
 | Data 快照核对需要读 ChunkStore 校验 | `SaveSnapshot`/`LoadSnapshot` 用 `StatChunk(verify_checksum=true)`；仅快照/恢复边界触发，非每写路径 |
 | 满块 4 MiB 写 | Data 组 limits 按组加 4 KiB 头空间；测试覆盖 4 MiB 与 4 MiB±1 |

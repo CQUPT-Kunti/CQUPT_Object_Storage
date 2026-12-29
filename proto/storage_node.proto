@@ -19,6 +19,7 @@ enum StorageNodeStatusCode {
   STORAGE_NODE_STATUS_CODE_NODE_UNAVAILABLE = 13;
   STORAGE_NODE_STATUS_CODE_UNSUPPORTED = 14;
   STORAGE_NODE_STATUS_CODE_INVALID_ARGUMENT = 15;
+  STORAGE_NODE_STATUS_CODE_NOT_LEADER = 16;
 }
 
 enum StorageChecksumAlgorithm {
@@ -209,6 +210,7 @@ message WriteChunkRequest {
   uint64 timeout_ms = 10;
   bool best_effort_cancel = 11;
   WriteChunkDurability durability = 12;
+  optional uint32 pg_id = 13;
 }
 
 message WriteChunkResponse {
@@ -218,6 +220,12 @@ message WriteChunkResponse {
   StorageChunkState state = 4;
   bool durable = 5;
   bool already_exists = 6;
+  uint32 pg_id = 7;
+  string group_id = 8;
+  uint64 log_index = 9;
+  uint64 term = 10;
+  string leader_store_id = 11;
+  string leader_endpoint = 12;
 }
 
 message ReadChunkRequest {

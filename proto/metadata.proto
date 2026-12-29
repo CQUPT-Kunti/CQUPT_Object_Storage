@@ -65,6 +65,10 @@ message CommitObjectRequest {
   string etag = 7;
   repeated ChunkRef chunks = 8;
   uint64 client_time_unix_ms = 9;
+  optional uint32 manifest_version = 10;
+  optional uint64 chunk_size = 11;
+  optional uint32 hash_version = 12;
+  optional uint64 map_epoch = 13;
 }
 
 message CommitObjectResponse {

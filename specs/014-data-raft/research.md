@@ -65,7 +65,7 @@
     StorageNodeStatusCode status{StorageNodeStatusCode::kInvalidArgument};
     std::string error_detail;
     std::uint32_t pg_id{0};
-    std::uint64_t group_id{0};      // GroupId 的 group_id 数值（kGroupTypeData）
+    std::string group_id;          // GroupIdToString(GroupIdForPg(pg_id))，如 "DATA/2"
     std::uint64_t log_index{0};
     std::uint64_t term{0};
     std::uint64_t size{0};
@@ -117,7 +117,7 @@
     - `manifest_version == 1` → PG v2：`chunk_size>0`、`hash_version==1`、`map_epoch>=1`、每个 `ChunkRef.pg_id` 已设置（0 合法）、不要求 `replica_nodes`（可为空）；其他 `manifest_version` 拒绝。
   - `metadata_records.h`: `ChunkRef` 增加 `std::optional<std::uint32_t> pg_id;`；`ObjectRecord` 增加 `std::optional<ManifestFields>` 或 4 个 optional 字段（与 proto 对齐）；`ChunkRef::IsValid` 扩展：legacy 要求 `replica_nodes` 非空，v2 要求 `pg_id.has_value()`。
   - 文本命令编码（`metadata_command.cpp`）：`AppendChunkFields` 增加 `target_chunk_N_pg_id`（仅当有值）；对象级增加 `target_manifest_version/target_chunk_size/target_hash_version/target_map_epoch`（仅当有值）；解析端缺 key 保持 nullopt（旧命令天然按 legacy 解析）。
-  - Meta 快照：版本 `kMetadataStateMachineSnapshotVersion` 从 3 升到 4；v4 `ChunkRef` 末尾追加 optional 字节标记+值、`ObjectRecord` 末尾追加 4 个 optional；`LoadSnapshot` 接受 v3（按 legacy 字段读，新增字段 nullopt）与 v4（读新字段）。
+  - Meta 快照：版本 `kMetadataStateMachineSnapshotVersion` 从 2 升到 3（现状代码为 v2）；v3 `ChunkRef` 末尾追加 optional 字节标记+值、`ObjectRecord` 末尾追加 4 个 optional；`LoadSnapshot` 接受 v2（按 legacy 字段读，新增字段 nullopt）与 v3（读新字段）。
 - **Rationale**: 单字段判别避免“靠 `replica_nodes` 是否为空猜格式”；proto3 optional 精确表达 PG 0 与“未填”；旧命令/旧快照无需迁移即可读；新增字段位置在尾部，读取逻辑兼容成本低。
 - **Alternatives considered**:
   - 用 `pg_id=0` 表示未填：无法表达 PG 0 → 否决。

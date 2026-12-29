@@ -43,7 +43,7 @@ taskset -c 0-3 timeout 300 ./build/tests/test_data_raft --gtest_color=no
 覆盖（按阶段逐步扩展）：
 1. **US1**：`DataCommand` 编解码（合法/满块/截断/坏 magic/未知版本/尾随字节/identity 不一致/超限）；`DataStateMachine` Apply 成功/失败不推进/幂等/CONFLICT/`OnInternalEntryApplied`；`PGDS1` 快照往返与拒绝对照；`PgGroupHost` 3 节点真实组 + `StorageNodeService`/`StorageNodeClient` 环回：Leader 写成功且三副本 `ChunkStore` 落盘、Follower 返回 NOT_LEADER 且不写盘、非成员/错 PG/坏摘要拒绝、重复写幂等、双 PG 同索引隔离。
 2. **US2**：3 Store + Monitor + Metadata 环回：10 MiB（4/4/2 MiB）上传，`write_chunk_attempts` 等于块数且每块只写 Leader；乱序确认按 `ChunkIndex` 提交一次；无 Leader/换主重试复用 `request_id` 成功、不扇出且不取 `members[0]`；0/1 字节、4 MiB−1、4 MiB、4 MiB+1 内容逐字节一致；Commit 前 Head/List 不可见，Commit 后可见；Commit 失败不可见。
-3. **US3**：Manifest v2 / legacy proto、命令文本、Meta 快照 v4/v3 往返；PG 0 与 PG>0；校验矩阵（缺块/重复/重叠/非连续/错版本/非法 PG 字段/legacy 空副本）拒绝；legacy 对象下载不退化；v2 对象按 `pg_id` 路由 Leader 读取、Leader 未应用返回可重试失败；坏块/坏摘要不发布。
+3. **US3**：Manifest v2 / legacy proto、命令文本、Meta 快照 v3/v2 往返；PG 0 与 PG>0；校验矩阵（缺块/重复/重叠/非连续/错版本/非法 PG 字段/legacy 空副本）拒绝；legacy 对象下载不退化；v2 对象按 `pg_id` 路由 Leader 读取、Leader 未应用返回可重试失败；坏块/坏摘要不发布。
 4. **US4**：Data 快照保存/重启恢复/WAL 后缀续放；ChunkStore 缺块/摘要不符时 Save/Load 失败且 WAL 前缀未压缩；`PGPH1`/不完整检查点拒绝；边界守护（纯 Core 无业务符号、`raft_core` 链接目标不变）；全量回归记录。
 
 ### 2.2 013 / 012 回归基线（不退化）

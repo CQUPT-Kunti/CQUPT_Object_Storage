@@ -100,6 +100,7 @@ message ChunkRef {
   uint64 size = 3;
   repeated string replica_nodes = 4;
   string checksum = 5;
+  optional uint32 pg_id = 6;
 }
 
 message BucketRecord {
@@ -121,6 +122,10 @@ message ObjectRecord {
   uint64 create_time = 9;
   uint64 commit_time = 10;
   uint64 delete_time = 11;
+  optional uint32 manifest_version = 12;
+  optional uint64 chunk_size = 13;
+  optional uint32 hash_version = 14;
+  optional uint64 map_epoch = 15;
 }
 
 message MetadataResponseSummary {
