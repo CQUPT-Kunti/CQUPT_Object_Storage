@@ -10,14 +10,17 @@
 namespace storedemo
 {
     class ChunkStore;
+    class DataGroupWriteGateway;
     class StorageNodeRegistry;
 
     class StorageNodeService final : public storage::StorageNodeService::CallbackService
     {
     public:
-        explicit StorageNodeService(std::shared_ptr<ChunkStore> chunk_store,
-                                    std::string node_id = {},
-                                    std::shared_ptr<StorageNodeRegistry> storage_node_registry = nullptr);
+        explicit StorageNodeService(
+            std::shared_ptr<ChunkStore> chunk_store,
+            std::string node_id = {},
+            std::shared_ptr<StorageNodeRegistry> storage_node_registry = nullptr,
+            std::shared_ptr<DataGroupWriteGateway> data_group_write_gateway = nullptr);
 
         grpc::ServerUnaryReactor *WriteChunk(
             grpc::CallbackServerContext *context,
@@ -78,5 +81,6 @@ namespace storedemo
         std::shared_ptr<ChunkStore> chunk_store_;
         std::string node_id_;
         std::shared_ptr<StorageNodeRegistry> storage_node_registry_;
+        std::shared_ptr<DataGroupWriteGateway> data_group_write_gateway_;
     };
 }

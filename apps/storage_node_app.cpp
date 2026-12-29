@@ -4,6 +4,7 @@
 #include "store/chunk/local_disk_chunk_store.h"
 #include "store/node/storage_node_registry.h"
 #include "store/node/storage_node_service.h"
+#include "store/raft/data_group_write_gateway.h"
 #include "store/raft/pg_group_host.h"
 #include "view/view_client.h"
 
@@ -67,6 +68,7 @@ namespace
         viewdemo::ViewNodeClientConfig view_client_config;
         std::chrono::milliseconds heartbeat_interval{1000};
         int grpc_message_limit_bytes{4 * 1024 * 1024};
+        std::size_t chunk_size_bytes{4U * 1024U * 1024U};
         std::size_t selected_storage_index{0};
     };
 
@@ -396,6 +398,8 @@ namespace
         startup.view_client_config = BuildViewClientConfig(config);
         startup.grpc_message_limit_bytes =
             ComputeGrpcMessageLimitBytes(config.chunk_policy.chunk_size_bytes);
+        startup.chunk_size_bytes =
+            static_cast<std::size_t>(config.chunk_policy.chunk_size_bytes);
         if (config.store_runtime.storage_heartbeat_interval_ms.has_value())
         {
             startup.heartbeat_interval = std::chrono::milliseconds(
@@ -1121,10 +1125,35 @@ namespace
             return static_cast<int>(ExitCode::kStartupError);
         }
 
+        const std::int32_t local_raft_id =
+            FindLocalRaftId(pg_layout, identity_state.identity.node_id);
+        storedemo::PgGroupHost pg_host(storedemo::PgGroupHostOptions{
+            .layout = pg_layout,
+            .local_store_id = identity_state.identity.node_id,
+            .data_root = startup.data_dir / "raft",
+            .chunk_store = chunk_store,
+            .max_chunk_bytes = startup.chunk_size_bytes,
+        });
+        const auto pg_host_result = pg_host.Start();
+        for (const auto &diagnostic : pg_host_result.diagnostics)
+        {
+            std::cerr << "storage_node_app PG group diagnostic"
+                      << " pg_id=" << diagnostic.pg_id
+                      << " phase=" << diagnostic.phase
+                      << " message=" << diagnostic.message << '\n';
+        }
+
+        auto data_gateway = std::make_shared<storedemo::DataGroupWriteGateway>(
+            &pg_host,
+            pg_layout,
+            identity_state.identity.node_id,
+            startup.chunk_size_bytes);
+
         auto service = std::make_shared<storedemo::StorageNodeService>(
             chunk_store,
             identity_state.identity.node_id,
-            registry);
+            registry,
+            data_gateway);
 
         grpc::ServerBuilder builder;
         builder.SetMaxReceiveMessageSize(startup.grpc_message_limit_bytes);
@@ -1144,6 +1173,7 @@ namespace
         {
             std::cerr << "storage_node_app startup error: failed to bind endpoint "
                       << startup.listen_endpoint << '\n';
+            pg_host.Stop();
             return static_cast<int>(ExitCode::kStartupError);
         }
 
@@ -1164,22 +1194,6 @@ namespace
             }
         }
 #endif
-
-        const std::int32_t local_raft_id =
-            FindLocalRaftId(pg_layout, identity_state.identity.node_id);
-        storedemo::PgGroupHost pg_host(storedemo::PgGroupHostOptions{
-            .layout = pg_layout,
-            .local_store_id = identity_state.identity.node_id,
-            .data_root = startup.data_dir / "raft",
-        });
-        const auto pg_host_result = pg_host.Start();
-        for (const auto &diagnostic : pg_host_result.diagnostics)
-        {
-            std::cerr << "storage_node_app PG group diagnostic"
-                      << " pg_id=" << diagnostic.pg_id
-                      << " phase=" << diagnostic.phase
-                      << " message=" << diagnostic.message << '\n';
-        }
 
         std::size_t active_view_index = 0;
         // 注册和 heartbeat 只上报 StorageNode 的 data-plane 观测事实；

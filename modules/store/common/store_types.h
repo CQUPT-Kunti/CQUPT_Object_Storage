@@ -28,6 +28,7 @@ namespace storedemo
         kNodeUnavailable = 12,
         kUnsupported = 13,
         kInvalidArgument = 14,
+        kNotLeader = 15,
     };
 
     enum class ChunkState : std::uint8_t

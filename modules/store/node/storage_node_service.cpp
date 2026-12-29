@@ -9,6 +9,7 @@
 
 #include "store/chunk/chunk_store.h"
 #include "store/node/storage_node_registry.h"
+#include "store/raft/data_group_write_gateway.h"
 
 namespace storedemo
 {
@@ -48,6 +49,8 @@ namespace storedemo
                 return storage::STORAGE_NODE_STATUS_CODE_UNSUPPORTED;
             case StorageNodeStatusCode::kInvalidArgument:
                 return storage::STORAGE_NODE_STATUS_CODE_INVALID_ARGUMENT;
+            case StorageNodeStatusCode::kNotLeader:
+                return storage::STORAGE_NODE_STATUS_CODE_NOT_LEADER;
             default:
                 return storage::STORAGE_NODE_STATUS_CODE_UNSPECIFIED;
             }
@@ -1363,6 +1366,10 @@ namespace storedemo
             store_request->identity.offset = request.offset();
             store_request->expected_size = request.expected_size();
             store_request->payload = request.payload();
+            if (request.has_pg_id())
+            {
+                store_request->pg_id = request.pg_id();
+            }
 
             std::string error_detail;
             const auto checksum_status = FromProtoChecksum(request.expected_checksum(),
@@ -1666,6 +1673,68 @@ namespace storedemo
             {
                 response->set_state(storage::STORAGE_CHUNK_STATE_UNSPECIFIED);
             }
+        }
+
+        std::string ResolveWriteResponseChunkId(
+            const storage::WriteChunkRequest &request)
+        {
+            if (!request.chunk_id().empty())
+            {
+                return request.chunk_id();
+            }
+            if (request.object_id().empty() || request.version() == 0)
+            {
+                return {};
+            }
+            ChunkId chunk_id;
+            std::string error_detail;
+            if (MakeChunkId(request.object_id(),
+                            request.version(),
+                            request.chunk_index(),
+                            &chunk_id,
+                            &error_detail) != StorageNodeStatusCode::kOk)
+            {
+                return {};
+            }
+            return chunk_id;
+        }
+
+        void FillWriteResponseFromOutcome(
+            const storage::WriteChunkRequest &request,
+            const DataWriteOutcome &outcome,
+            const std::string &configured_node_id,
+            storage::WriteChunkResponse *response)
+        {
+            if (response == nullptr)
+            {
+                return;
+            }
+            auto *summary = response->mutable_summary();
+            summary->set_code(ToProtoStatusCode(outcome.status));
+            summary->set_message(outcome.error_detail);
+            summary->set_request_id(request.request_id());
+            summary->set_node_id(configured_node_id);
+            summary->set_chunk_id(ResolveWriteResponseChunkId(request));
+
+            response->set_size(outcome.size);
+            FillProtoChecksum(outcome.checksum, response->mutable_checksum());
+            response->set_durable(outcome.durable);
+            response->set_already_exists(outcome.already_exists);
+            if (outcome.status == StorageNodeStatusCode::kOk && outcome.durable)
+            {
+                response->set_state(
+                    ToProtoChunkState(ChunkState::kLive));
+            }
+            else
+            {
+                response->set_state(storage::STORAGE_CHUNK_STATE_UNSPECIFIED);
+            }
+            response->set_pg_id(outcome.pg_id);
+            response->set_group_id(outcome.group_id);
+            response->set_log_index(outcome.log_index);
+            response->set_term(outcome.term);
+            response->set_leader_store_id(outcome.leader_store_id);
+            response->set_leader_endpoint(outcome.leader_endpoint);
         }
 
         void FillReadResponse(const storage::ReadChunkRequest &request,
@@ -2080,8 +2149,12 @@ namespace storedemo
     StorageNodeService::StorageNodeService(
         std::shared_ptr<ChunkStore> chunk_store,
         std::string node_id,
-        std::shared_ptr<StorageNodeRegistry> storage_node_registry)
-        : chunk_store_(std::move(chunk_store)), node_id_(std::move(node_id)), storage_node_registry_(std::move(storage_node_registry))
+        std::shared_ptr<StorageNodeRegistry> storage_node_registry,
+        std::shared_ptr<DataGroupWriteGateway> data_group_write_gateway)
+        : chunk_store_(std::move(chunk_store)),
+          node_id_(std::move(node_id)),
+          storage_node_registry_(std::move(storage_node_registry)),
+          data_group_write_gateway_(std::move(data_group_write_gateway))
     {
         if (chunk_store_ == nullptr)
         {
@@ -2110,6 +2183,17 @@ namespace storedemo
         auto store_response = TranslateWriteRequest(*request, &store_request);
         if (store_response.status == StorageNodeStatusCode::kOk)
         {
+            if (data_group_write_gateway_ != nullptr)
+            {
+                const auto outcome = data_group_write_gateway_->WriteChunk(
+                    store_request, store_request.pg_id);
+                FillWriteResponseFromOutcome(*request,
+                                             outcome,
+                                             node_id_,
+                                             response);
+                reactor->Finish(grpc::Status::OK);
+                return reactor;
+            }
             store_response = chunk_store_->WriteChunk(store_request);
         }
 

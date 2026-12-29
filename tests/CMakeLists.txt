@@ -1375,3 +1375,34 @@ gtest_discover_tests(test_monitor_pg
   PROPERTIES
     LABELS "platform-neutral"
 )
+
+# =========================
+# 014 Data Raft：DataCommand / DataStateMachine / Gateway / 单发客户端 / Manifest v2。
+# =========================
+add_executable(test_data_raft
+  test_data_raft.cpp
+)
+
+target_link_libraries(test_data_raft
+  PRIVATE
+    storage_modules
+    raft_metadata_app
+    GTest::gtest_main
+)
+
+target_include_directories(test_data_raft
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_compile_definitions(test_data_raft
+  PRIVATE
+    RAFT_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
+)
+
+gtest_discover_tests(test_data_raft
+  DISCOVERY_TIMEOUT 60
+  DISCOVERY_MODE PRE_TEST
+  PROPERTIES
+    LABELS "platform-neutral"
+)

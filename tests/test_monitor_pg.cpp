@@ -22,6 +22,7 @@
 #include <grpcpp/grpcpp.h>
 
 #include "cluster/pg_layout.h"
+#include "store/chunk/local_disk_chunk_store.h"
 #include "raft/group/group_id.h"
 #include "store/raft/pg_group_host.h"
 #include "store/raft/pg_placeholder_state_machine.h"
@@ -935,15 +936,23 @@ namespace
         ASSERT_EQ(layout.groups.size(), kPgCount);
 
         std::vector<std::unique_ptr<storedemo::PgGroupHost>> hosts;
+        std::vector<std::shared_ptr<storedemo::LocalDiskChunkStore>> chunk_stores;
         std::vector<std::string> roots;
         for (std::size_t store_index = 0; store_index < kReplicaCount; ++store_index)
         {
             const std::string store_id = "store-" + std::to_string(store_index);
             roots.push_back(MakeTempDir(store_id));
+            auto chunk_store = std::make_shared<storedemo::LocalDiskChunkStore>(
+                storedemo::LocalDiskChunkStoreConfig{
+                    .data_dir = std::filesystem::path(roots.back()) / "chunks",
+                    .node_id = store_id});
+            ASSERT_TRUE(chunk_store->Initialize().ok());
+            chunk_stores.push_back(chunk_store);
             storedemo::PgGroupHostOptions options;
             options.layout = layout;
             options.local_store_id = store_id;
             options.data_root = std::filesystem::path(roots.back()) / "raft";
+            options.chunk_store = chunk_store;
             options.heartbeat_interval = std::chrono::milliseconds(50);
             options.election_timeout_min = std::chrono::milliseconds(500);
             options.election_timeout_max = std::chrono::milliseconds(1000);
@@ -1182,12 +1191,17 @@ namespace
                     .data_endpoint = "127.0.0.1:11000",
                     .raft_address = "127.0.0.1:99999"}}}};
 
-        const auto root =
-            std::filesystem::path(MakeTempDir("single_pg_failure")) / "raft";
+        const auto failure_root = std::filesystem::path(MakeTempDir("single_pg_failure"));
+        const auto root = failure_root / "raft";
+        auto chunk_store = std::make_shared<storedemo::LocalDiskChunkStore>(
+            storedemo::LocalDiskChunkStoreConfig{
+                .data_dir = failure_root / "chunks", .node_id = "store-0"});
+        ASSERT_TRUE(chunk_store->Initialize().ok());
         storedemo::PgGroupHostOptions options;
         options.layout = layout;
         options.local_store_id = "store-0";
         options.data_root = root;
+        options.chunk_store = chunk_store;
         options.heartbeat_interval = std::chrono::milliseconds(40);
         options.election_timeout_min = std::chrono::milliseconds(100);
         options.election_timeout_max = std::chrono::milliseconds(220);

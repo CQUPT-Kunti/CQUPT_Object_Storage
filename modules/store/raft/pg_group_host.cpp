@@ -7,7 +7,9 @@
 
 #include "raft/common/config.h"
 #include "raft/group/raft_group_manager.h"
-#include "store/raft/pg_placeholder_state_machine.h"
+#include "store/chunk/chunk_store.h"
+#include "store/raft/data_command.h"
+#include "store/raft/data_state_machine.h"
 
 namespace storedemo
 {
@@ -107,6 +109,22 @@ namespace storedemo
                     .message = "invalid raft_address: " + local->raft_address});
                 continue;
             }
+            if (options_.chunk_store == nullptr)
+            {
+                diagnostics_.push_back(GroupHostDiagnostic{
+                    .pg_id = group.pg_id,
+                    .phase = "config",
+                    .message = "chunk_store must not be null"});
+                continue;
+            }
+            if (options_.max_chunk_bytes == 0)
+            {
+                diagnostics_.push_back(GroupHostDiagnostic{
+                    .pg_id = group.pg_id,
+                    .phase = "config",
+                    .message = "max_chunk_bytes must be greater than 0"});
+                continue;
+            }
 
             raftdemo::NodeConfig node_config;
             node_config.node_id = local->raft_id;
@@ -115,6 +133,8 @@ namespace storedemo
             node_config.election_timeout_max = options_.election_timeout_max;
             node_config.heartbeat_interval = options_.heartbeat_interval;
             node_config.rpc_deadline = options_.rpc_deadline;
+            node_config.limits.max_entry_bytes =
+                options_.max_chunk_bytes + kDataCommandMaxHeaderBytes;
             for (const auto &member : group.members)
             {
                 if (member.store_id == options_.local_store_id)
@@ -128,7 +148,12 @@ namespace storedemo
 
             raftdemo::GroupOptions group_options;
             group_options.node_config = std::move(node_config);
-            group_options.state_machine = std::make_unique<PgPlaceholderStateMachine>();
+            group_options.snapshot_config =
+                raftdemo::snapshotConfig{
+                    .enabled = true,
+                    .log_threshold = options_.snapshot_log_threshold};
+            group_options.state_machine = std::make_unique<DataStateMachine>(
+                group.pg_id, options_.chunk_store, options_.max_chunk_bytes);
             group_options.auto_start = true;
 
             const auto group_id = GroupIdForPg(group.pg_id);
@@ -193,5 +218,28 @@ namespace storedemo
     const std::vector<GroupHostDiagnostic> &PgGroupHost::Diagnostics() const
     {
         return diagnostics_;
+    }
+
+    std::shared_ptr<raftdemo::RaftNode> PgGroupHost::NodeForPg(
+        const std::uint32_t pg_id) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (manager_ == nullptr)
+        {
+            return nullptr;
+        }
+        const auto route = manager_->Route(GroupIdForPg(pg_id));
+        return route.ok() ? route.node : nullptr;
+    }
+
+    DataStateMachine *PgGroupHost::StateMachineForPg(
+        const std::uint32_t pg_id) const
+    {
+        const auto node = NodeForPg(pg_id);
+        if (node == nullptr)
+        {
+            return nullptr;
+        }
+        return dynamic_cast<DataStateMachine *>(node->GetStateMachine());
     }
 } // namespace storedemo

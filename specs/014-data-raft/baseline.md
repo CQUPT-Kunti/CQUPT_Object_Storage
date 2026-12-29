@@ -233,7 +233,31 @@ TMPDIR=$PWD/build/tmp taskset -c 0-3 cmake --build build \
 
 ---
 
-## 11. 验收记录（T023，Phase 7 填写）
+## 11. 验收记录
+
+### 11.1 Phase 3 US1 阶段验收（T005–T011，4 核）
+
+构建（4 核约束）：
+
+```bash
+TMPDIR=$PWD/build/tmp taskset -c 0-3 cmake --build build --target test_data_raft storage_node_app --parallel 4
+```
+
+测试：
+
+```bash
+TMPDIR=$PWD/build/tmp taskset -c 0-3 ./build/tests/test_data_raft --gtest_color=no
+# [  PASSED  ] 7 tests.
+```
+
+结果：
+
+- `test_data_raft` US1 子集 **7/7 通过**（`DataCommand` 编解码/拒绝矩阵、`DataStateMachine` Apply 落盘与边界、`PGDS1` 快照往返与损坏门禁、3 节点真实 `PgGroupHost` + Monitor + `StorageNodeService` 环回写入/拒绝/隔离、未注入 gateway 旧直写行为保留）。
+- `storage_node_app` 构建通过（`PgGroupHost::Start()` → `DataGroupWriteGateway` → `StorageNodeService` 注入顺序）。
+- `test_monitor_pg` 回归 **22/22 通过**（`PgGroupHost` 新契约要求注入 `ChunkStore`，两处 `StoreGroupIntegrationTest` 做最小适配：注入临时 `LocalDiskChunkStore`，未改断言与用例数）。
+- 已知限制：本阶段覆盖 US1；US2–US4 与全量 4 核回归（T023）待后续 Phase 完成后补充到本节。
+
+### 11.2 Phase 7 全量回归
 
 _待 Phase 7 全量回归后补充。_
 

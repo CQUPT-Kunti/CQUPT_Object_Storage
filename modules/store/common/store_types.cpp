@@ -293,7 +293,9 @@ namespace storedemo
             return "Unsupported";
         case StorageNodeStatusCode::kInvalidArgument:
             return "InvalidArgument";
-}
+        case StorageNodeStatusCode::kNotLeader:
+            return "NotLeader";
+        }
 
         return "Unknown";
     }
@@ -329,6 +331,7 @@ namespace storedemo
         case StorageNodeStatusCode::kIoError:
         case StorageNodeStatusCode::kOverloaded:
         case StorageNodeStatusCode::kNodeUnavailable:
+        case StorageNodeStatusCode::kNotLeader:
             return true;
         case StorageNodeStatusCode::kOk:
         case StorageNodeStatusCode::kAlreadyExists:

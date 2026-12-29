@@ -44,6 +44,7 @@ namespace storedemo
         std::optional<std::uint64_t> expected_size;
         ChunkChecksum expected_checksum;
         std::string payload;
+        std::optional<std::uint32_t> pg_id;
     };
 
     struct WriteChunkResponse : ChunkStoreResult
@@ -51,6 +52,12 @@ namespace storedemo
         ChunkMetadata metadata;
         bool durable{false};
         bool already_exists{false};
+        std::uint32_t pg_id{0};
+        std::string group_id;
+        std::uint64_t log_index{0};
+        std::uint64_t term{0};
+        std::string leader_store_id;
+        std::string leader_endpoint;
     };
 
     struct ReadChunkRequest

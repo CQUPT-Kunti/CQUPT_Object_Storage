@@ -121,6 +121,12 @@ namespace storedemo
             result.metadata = response.metadata;
             result.durable = response.durable;
             result.already_exists = response.already_exists;
+            result.pg_id = response.pg_id;
+            result.group_id = response.group_id;
+            result.log_index = response.log_index;
+            result.term = response.term;
+            result.leader_store_id = response.leader_store_id;
+            result.leader_endpoint = response.leader_endpoint;
             return result;
         }
 
@@ -411,6 +417,7 @@ namespace storedemo
             node_request.expected_size = request.expected_size;
             node_request.expected_checksum = request.expected_checksum;
             node_request.payload = request.payload;
+            node_request.pg_id = request.pg_id;
 
             const auto absolute_deadline = ResolveAbsoluteDeadline(request.context);
             const std::uint32_t max_retries = config_.max_transient_write_retries;

@@ -57,6 +57,8 @@ namespace storedemo
                 return StorageNodeStatusCode::kUnsupported;
             case storage::STORAGE_NODE_STATUS_CODE_INVALID_ARGUMENT:
                 return StorageNodeStatusCode::kInvalidArgument;
+            case storage::STORAGE_NODE_STATUS_CODE_NOT_LEADER:
+                return StorageNodeStatusCode::kNotLeader;
             case storage::STORAGE_NODE_STATUS_CODE_UNSPECIFIED:
             default:
                 return StorageNodeStatusCode::kIoError;
@@ -782,6 +784,10 @@ namespace storedemo
             proto_request->set_timeout_ms(options.context.timeout_ms);
             proto_request->set_best_effort_cancel(options.context.best_effort_cancel);
             proto_request->set_durability(ToProtoDurability(options.durability));
+            if (request.pg_id.has_value())
+            {
+                proto_request->set_pg_id(*request.pg_id);
+            }
         }
 
         void FillProtoReadRequest(const ReadChunkRequest &request,
@@ -1015,6 +1021,12 @@ namespace storedemo
             response.retry_after_ms = proto_response.summary().retry_after_ms();
             response.durable = proto_response.durable();
             response.already_exists = proto_response.already_exists();
+            response.pg_id = proto_response.pg_id();
+            response.group_id = proto_response.group_id();
+            response.log_index = proto_response.log_index();
+            response.term = proto_response.term();
+            response.leader_store_id = proto_response.leader_store_id();
+            response.leader_endpoint = proto_response.leader_endpoint();
 
             response.metadata.node_id = proto_response.summary().node_id();
             response.metadata.size = proto_response.size();
