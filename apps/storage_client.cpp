@@ -2,6 +2,7 @@
 #include "store/transfer/object_transfer.h"
 
 #include "store/transfer/metadata_transfer_client.h"
+#include "store/transfer/pg_object_transfer.h"
 #include "store/transfer/storage_transfer_client.h"
 #include "view/view_client.h"
 
@@ -1597,38 +1598,31 @@ namespace
     [[nodiscard]] int RunUpload(const ParsedArgs &args,
                                 const ClientConfig &config)
     {
-        storedemo::ObjectTransfer transfer = CreateObjectTransfer(config);
-        auto session = transfer.StartUploadSession(
-            {.request_id = args.request_id.empty()
-                               ? GenerateRequestId("upload", args.object_key)
-                               : args.request_id,
+        const std::string request_id =
+            args.request_id.empty()
+                ? GenerateRequestId("upload", args.object_key)
+                : args.request_id;
+        const std::string object_id =
+            args.object_id.empty() ? DeriveObjectId(args.bucket, args.object_key)
+                                   : args.object_id;
+
+        storedemo::PgObjectTransfer transfer(
+            CreateViewClient(config),
+            CreateMetadataClientSeed(config),
+            storedemo::CreateGrpcStorageTransferClient(
+                MakeStorageTransferClientConfig(config)));
+        const storedemo::PgUploadResult result = transfer.Upload(
+            {.request_id = request_id,
              .cluster_id = config.cluster_id,
              .bucket = args.bucket,
              .object_key = args.object_key,
-             .object_id = args.object_id.empty()
-                              ? DeriveObjectId(args.bucket, args.object_key)
-                              : args.object_id,
+             .object_id = object_id,
              .source_path = args.source_path,
              .chunk_size = args.chunk_size.value_or(config.chunk_size),
-             .concurrency = args.concurrency.value_or(config.upload_concurrency),
-             .max_inflight_bytes = config.max_inflight_bytes,
-             .replica_fanout_concurrency = config.replica_fanout_concurrency,
-             .replica_write_timeout_ms = static_cast<std::uint64_t>(
-                 config.chunk_write_timeout.count()),
-             .desired_replica_count =
-                 args.replica_count.value_or(config.replica_count),
-             .minimum_successful_writes =
-                 args.minimum_successful_writes.value_or(
-                     config.minimum_successful_writes),
              .client_time_unix_ms = static_cast<std::uint64_t>(
                  std::chrono::duration_cast<std::chrono::milliseconds>(
                      std::chrono::system_clock::now().time_since_epoch())
                      .count())});
-
-        auto reader = storedemo::CreateFileTransferChunkReader();
-        auto checksum_state = storedemo::CreateTransferChecksumState();
-        const storedemo::UploadObjectResult result =
-            session->Execute(*reader, *checksum_state);
 
         // app 层不能把“仅拿到 write plan”误报为上传成功；
         // 只有 transfer 明确给出 committed=true 才能返回 0。
@@ -1641,18 +1635,18 @@ namespace
             const std::string effective_error =
                 !result.error_detail.empty()
                     ? result.error_detail
-                    : "upload session returned without a COMMITTED object; app must not report success before transfer finishes chunk writes and CommitObject";
+                    : "upload finished without a COMMITTED object; app must not report success before CommitObject";
 
             std::cerr << "upload FAILED"
-                      << " request_id=" << result.session.request_id
+                      << " request_id=" << request_id
                       << " status=" << ToString(effective_status)
                       << " message=" << effective_error << '\n';
-            if (result.write_plan.has_value())
+            if (!result.prepared_chunks.empty())
             {
                 std::cerr << "partial_result"
-                          << " object_id=" << result.write_plan->object_id
-                          << " version=" << result.write_plan->version
-                          << " size=" << result.write_plan->object_checksum.size
+                          << " object_id=" << result.session.object_id
+                          << " version=" << result.session.version
+                          << " size=" << result.session.total_bytes
                           << " chunk_count=" << result.prepared_chunks.size()
                           << '\n';
             }
@@ -1662,12 +1656,15 @@ namespace
 
         const auto &manifest = result.committed_manifest.value();
         std::cout << "upload OK"
-                  << " request_id=" << result.session.request_id
+                  << " request_id=" << request_id
                   << " object_id=" << manifest.object_id
                   << " version=" << manifest.version
                   << " size=" << manifest.object_checksum.size
                   << " checksum=" << manifest.object_checksum.checksum.value
-                  << " chunk_count=" << manifest.chunks.size() << '\n';
+                  << " chunk_count=" << manifest.chunks.size()
+                  << " write_chunk_attempts=" << result.write_chunk_attempts
+                  << " write_chunk_retries=" << result.write_chunk_retries
+                  << " commit_attempts=" << result.commit_attempts << '\n';
         PrintDiagnostics(result.diagnostics);
         return static_cast<int>(CliExitCode::kOk);
     }

@@ -485,6 +485,7 @@ set(RAFT_008_PLANNED_CORE_SOURCES
   modules/store/transfer/object_transfer.cpp
   modules/store/transfer/metadata_transfer_client.cpp
   modules/store/transfer/storage_transfer_client.cpp
+  modules/store/transfer/pg_object_transfer.cpp
 )
 
 raft_collect_existing_sources(RAFT_008_EXISTING_CORE_SOURCES

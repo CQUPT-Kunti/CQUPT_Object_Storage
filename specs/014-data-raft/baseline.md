@@ -257,7 +257,34 @@ TMPDIR=$PWD/build/tmp taskset -c 0-3 ./build/tests/test_data_raft --gtest_color=
 - `test_monitor_pg` 回归 **22/22 通过**（`PgGroupHost` 新契约要求注入 `ChunkStore`，两处 `StoreGroupIntegrationTest` 做最小适配：注入临时 `LocalDiskChunkStore`，未改断言与用例数）。
 - 已知限制：本阶段覆盖 US1；US2–US4 与全量 4 核回归（T023）待后续 Phase 完成后补充到本节。
 
-### 11.2 Phase 7 全量回归
+### 11.2 Phase 4 US2 阶段验收（T012–T015，4 核；Client 单发上传与整对象提交可见性）
+
+构建（4 核约束）：
+
+```bash
+TMPDIR=/media/yangjilei/Elements/yjl/CQUPT_Raft/tmp taskset -c 0-3 \
+  cmake --build /media/yangjilei/Elements/yjl/CQUPT_Raft \
+  --target test_data_raft storage_client --parallel 4
+```
+
+测试（运行前移除 `HTTP_PROXY/http_proxy/HTTPS_PROXY/https_proxy` 等代理环境变量，避免 gRPC 对 `127.0.0.1` 走代理导致 Raft 选举抖动）：
+
+```bash
+env -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy \
+  TMPDIR=/media/yangjilei/Elements/yjl/CQUPT_Raft/tmp taskset -c 0-3 \
+  ./tests/test_data_raft --gtest_color=no
+# [  PASSED  ] 12 tests.  (DataCommand 3 + DataStateMachine 2 + US1 2 + US2 5)
+```
+
+结果：
+
+- `test_data_raft` **12/12 通过**：US1 子集 7 项保持通过；US2 新增 5 项全部通过（10 MiB 单发上传/单次 Commit/可见性与清单字段、0/1/4 MiB±1/4 MiB 尺寸矩阵与空对象零数据日志、Meta CommitObject 强制失败保持不可见、停 Leader 换主后同 request_id 单飞重试成功、初始无 Leader 上报后退避重查成功）。
+- `storage_client` 构建通过，`RunUpload` 已切到 `PgObjectTransfer::Upload`（输出追加 `write_chunk_attempts/write_chunk_retries/commit_attempts`）。
+- 实现要点：`PgObjectTransfer` 每块仅调用一次 `StorageTransferClient::WriteChunk` 指向 PG 当前 Leader（`pg_id` 透传、`chunk_request_id = request_id + "/chunk/" + chunk_index`）；`CommitObject` 固定一次并使用 `request_id + "/commit"`（与 CreateWritePlan 的 request_id 隔离，避免 Meta 幂等指纹冲突）；空对象零数据日志、空清单提交；上传先 `GetClusterView` 发现 Metadata endpoint，失败回退种子客户端；`PgDirectory` 路由 kNoLeader/kTransportError 退避重查，kNotLeader 仅用成员校验后的 hint 或重查，不取 `members[0]`、不扇出。
+- 测试夹具说明：4 MiB 大块集群使用更宽松的选举/心跳/RPC 超时（election 1200–2000 ms、heartbeat 100 ms、rpc_deadline 3000 ms），数据面 gRPC server 收发上限 `max_chunk_bytes + 1 MiB`。
+- 已知限制：Manifest v2 的完整结构校验矩阵（V1–V13）与双格式下载路由属于 US3（T016–T020）；本阶段 `GetObjectManifest` 映射已透传 `pg_id` 与 4 个 manifest 字段但不追加本地校验。
+
+### 11.3 Phase 7 全量回归
 
 _待 Phase 7 全量回归后补充。_
 

@@ -372,6 +372,22 @@ namespace storedemo
             {
                 head.committed_at_unix_ms = record.commit_time();
             }
+            if (record.has_manifest_version())
+            {
+                head.manifest_version = record.manifest_version();
+            }
+            if (record.has_chunk_size())
+            {
+                head.chunk_size = record.chunk_size();
+            }
+            if (record.has_hash_version())
+            {
+                head.hash_version = record.hash_version();
+            }
+            if (record.has_map_epoch())
+            {
+                head.map_epoch = record.map_epoch();
+            }
             return head;
         }
 
@@ -395,6 +411,10 @@ namespace storedemo
                 InferChunkChecksum(chunk.size(), chunk.checksum());
             committed_chunk.replica_nodes.assign(chunk.replica_nodes().begin(),
                                                  chunk.replica_nodes().end());
+            if (chunk.has_pg_id())
+            {
+                committed_chunk.pg_id = chunk.pg_id();
+            }
             return committed_chunk;
         }
 
@@ -409,6 +429,22 @@ namespace storedemo
             manifest.object_checksum =
                 InferObjectChecksumFacts(record.size(), record.etag());
             manifest.committed_at_unix_ms = record.commit_time();
+            if (record.has_manifest_version())
+            {
+                manifest.manifest_version = record.manifest_version();
+            }
+            if (record.has_chunk_size())
+            {
+                manifest.chunk_size = record.chunk_size();
+            }
+            if (record.has_hash_version())
+            {
+                manifest.hash_version = record.hash_version();
+            }
+            if (record.has_map_epoch())
+            {
+                manifest.map_epoch = record.map_epoch();
+            }
 
             manifest.chunks.reserve(
                 static_cast<std::size_t>(record.chunks_size()));
@@ -532,6 +568,16 @@ namespace storedemo
                 {
                     *error_detail =
                         "committed_chunks must not be empty for non-empty object";
+                }
+                return false;
+            }
+            if (request.object_checksum.size == 0 &&
+                !request.committed_chunks.empty())
+            {
+                if (error_detail != nullptr)
+                {
+                    *error_detail =
+                        "committed_chunks must be empty for empty object";
                 }
                 return false;
             }
@@ -890,6 +936,22 @@ namespace storedemo
         proto_request.set_size(request.object_checksum.size);
         proto_request.set_etag(request.object_checksum.etag);
         proto_request.set_client_time_unix_ms(request.client_time_unix_ms);
+        if (request.manifest_version.has_value())
+        {
+            proto_request.set_manifest_version(*request.manifest_version);
+        }
+        if (request.chunk_size.has_value())
+        {
+            proto_request.set_chunk_size(*request.chunk_size);
+        }
+        if (request.hash_version.has_value())
+        {
+            proto_request.set_hash_version(*request.hash_version);
+        }
+        if (request.map_epoch.has_value())
+        {
+            proto_request.set_map_epoch(*request.map_epoch);
+        }
 
         for (const auto &chunk : request.committed_chunks)
         {
@@ -902,6 +964,10 @@ namespace storedemo
                 proto_chunk->add_replica_nodes(node_id);
             }
             proto_chunk->set_checksum(chunk.checksum.value);
+            if (chunk.pg_id.has_value())
+            {
+                proto_chunk->set_pg_id(*chunk.pg_id);
+            }
         }
 
         std::string current_endpoint = target_endpoint_;

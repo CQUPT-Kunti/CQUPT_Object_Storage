@@ -12,8 +12,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -24,8 +27,11 @@
 #include <grpcpp/grpcpp.h>
 
 #include "cluster/pg_layout.h"
+#include "raft/common/config.h"
 #include "raft/core/raft_node.h"
 #include "raft/group/group_id.h"
+#include "raft/metadata_app/metadata_command.h"
+#include "raft/metadata_app/metadata_node.h"
 #include "store/chunk/chunk_store.h"
 #include "store/chunk/local_disk_chunk_store.h"
 #include "store/node/storage_node_client.h"
@@ -34,6 +40,9 @@
 #include "store/raft/data_group_write_gateway.h"
 #include "store/raft/data_state_machine.h"
 #include "store/raft/pg_group_host.h"
+#include "store/transfer/metadata_transfer_client.h"
+#include "store/transfer/pg_object_transfer.h"
+#include "store/transfer/storage_transfer_client.h"
 #include "view/pg_directory.h"
 #include "view/pg_route_resolver.h"
 #include "view/view_client.h"
@@ -705,14 +714,15 @@ namespace
     constexpr std::uint32_t kReplicaCount = 3;
     constexpr std::size_t kClusterMaxChunkBytes = 64U * 1024U;
 
-    clusterdemo::PgLayout MakeClusterLayout(const std::vector<int> &ports)
+    clusterdemo::PgLayout MakeClusterLayout(const std::vector<int> &ports,
+                                            const std::uint32_t pg_count)
     {
         clusterdemo::PgLayout layout;
         layout.cluster_id = kClusterId;
         layout.map_epoch = kMapEpoch;
-        layout.pg_count = kPgCount;
+        layout.pg_count = pg_count;
         layout.hash_version = clusterdemo::kPgHashVersionV1;
-        for (std::uint32_t pg_id = 0; pg_id < kPgCount; ++pg_id)
+        for (std::uint32_t pg_id = 0; pg_id < pg_count; ++pg_id)
         {
             clusterdemo::PgGroupConfig group;
             group.pg_id = pg_id;
@@ -725,7 +735,9 @@ namespace
                     .raft_id = static_cast<std::int32_t>(store_index + 1U),
                     .data_endpoint =
                         "127.0.0.1:" +
-                        std::to_string(ports[6U + store_index]),
+                        std::to_string(ports[static_cast<std::size_t>(pg_count) *
+                                                 kReplicaCount +
+                                             store_index]),
                     .raft_address =
                         "127.0.0.1:" +
                         std::to_string(ports[static_cast<std::size_t>(pg_id) *
@@ -763,7 +775,7 @@ namespace
             {
                 throw std::runtime_error("monitor test channel not connected");
             }
-            client_ = std::make_unique<viewdemo::ViewNodeClient>(
+            client_ = std::make_shared<viewdemo::ViewNodeClient>(
                 std::move(channel), endpoint_);
         }
 
@@ -778,13 +790,14 @@ namespace
         }
 
         viewdemo::ViewNodeClient &client() { return *client_; }
+        std::shared_ptr<viewdemo::ViewNodeClient> client_ptr() { return client_; }
 
     private:
         viewdemo::ViewNodeServiceImpl service_;
         std::unique_ptr<grpc::Server> server_;
         int selected_port_{0};
         std::string endpoint_;
-        std::unique_ptr<viewdemo::ViewNodeClient> client_;
+        std::shared_ptr<viewdemo::ViewNodeClient> client_;
     };
 
     viewdemo::PgGroupRole ToClientPgRole(const std::string &role)
@@ -897,14 +910,20 @@ namespace
     class Us1Cluster
     {
     public:
-        Us1Cluster()
+        explicit Us1Cluster(const std::uint32_t pg_count = kPgCount,
+                            const std::size_t max_chunk_bytes =
+                                kClusterMaxChunkBytes)
+            : pg_count_(pg_count), max_chunk_bytes_(max_chunk_bytes)
         {
-            const auto ports = ReserveLoopbackPorts(9);
-            if (ports.size() != 9U)
+            const std::size_t port_count =
+                static_cast<std::size_t>(pg_count_) * kReplicaCount +
+                kReplicaCount;
+            const auto ports = ReserveLoopbackPorts(port_count);
+            if (ports.size() != port_count)
             {
                 throw std::runtime_error("failed to reserve loopback ports");
             }
-            layout_ = MakeClusterLayout(ports);
+            layout_ = MakeClusterLayout(ports, pg_count_);
             base_dir_ = MakeTempDir("us1_cluster");
 
             for (std::size_t i = 0; i < kReplicaCount; ++i)
@@ -920,21 +939,35 @@ namespace
             for (std::size_t i = 0; i < nodes_.size(); ++i)
             {
                 auto &node = nodes_[i];
+                const bool large_entries =
+                    max_chunk_bytes_ > (1024U * 1024U);
+                const auto election_min =
+                    large_entries ? std::chrono::milliseconds(1200)
+                                  : std::chrono::milliseconds(200);
+                const auto election_max =
+                    large_entries ? std::chrono::milliseconds(2000)
+                                  : std::chrono::milliseconds(400);
+                const auto heartbeat =
+                    large_entries ? std::chrono::milliseconds(100)
+                                  : std::chrono::milliseconds(50);
+                const auto rpc_deadline =
+                    large_entries ? std::chrono::milliseconds(3000)
+                                  : std::chrono::milliseconds(300);
                 node.host = std::make_unique<PgGroupHost>(PgGroupHostOptions{
                     .layout = layout_,
                     .local_store_id = node.store_id,
                     .data_root = std::filesystem::path(
                         base_dir_ + "/node-" + std::to_string(i) + "/raft"),
                     .chunk_store = node.store,
-                    .max_chunk_bytes = kClusterMaxChunkBytes,
+                    .max_chunk_bytes = max_chunk_bytes_,
                     .snapshot_log_threshold = 100,
-                    .heartbeat_interval = std::chrono::milliseconds(50),
-                    .election_timeout_min = std::chrono::milliseconds(200),
-                    .election_timeout_max = std::chrono::milliseconds(400),
-                    .rpc_deadline = std::chrono::milliseconds(300),
+                    .heartbeat_interval = heartbeat,
+                    .election_timeout_min = election_min,
+                    .election_timeout_max = election_max,
+                    .rpc_deadline = rpc_deadline,
                 });
                 const auto start_result = node.host->Start();
-                if (start_result.created_groups != kPgCount ||
+                if (start_result.created_groups != pg_count_ ||
                     !start_result.diagnostics.empty())
                 {
                     throw std::runtime_error(
@@ -945,7 +978,7 @@ namespace
                     node.host.get(),
                     layout_,
                     node.store_id,
-                    kClusterMaxChunkBytes);
+                    max_chunk_bytes_);
                 node.service = std::make_unique<StorageNodeService>(
                     node.store,
                     node.store_id,
@@ -959,6 +992,10 @@ namespace
                 auto &node = nodes_[i];
                 const auto endpoint = EndpointForStore(node.store_id);
                 grpc::ServerBuilder builder;
+                const int max_message_bytes = static_cast<int>(
+                    max_chunk_bytes_ + (1024U * 1024U));
+                builder.SetMaxReceiveMessageSize(max_message_bytes);
+                builder.SetMaxSendMessageSize(max_message_bytes);
                 builder.AddListeningPort(endpoint,
                                          grpc::InsecureServerCredentials());
                 builder.RegisterService(node.service.get());
@@ -978,16 +1015,30 @@ namespace
         {
             for (auto &node : nodes_)
             {
-                if (node.host != nullptr)
-                {
-                    node.host->Stop();
-                }
-                if (node.server != nullptr)
-                {
-                    node.server->Shutdown();
-                    node.server->Wait();
-                    node.server.reset();
-                }
+                StopNode(&node);
+            }
+        }
+
+        void StopNode(const std::size_t index)
+        {
+            StopNode(&nodes_.at(index));
+        }
+
+        static void StopNode(ClusterNode *node)
+        {
+            if (node == nullptr)
+            {
+                return;
+            }
+            if (node->host != nullptr)
+            {
+                node->host->Stop();
+            }
+            if (node->server != nullptr)
+            {
+                node->server->Shutdown();
+                node->server->Wait();
+                node->server.reset();
             }
         }
 
@@ -1085,9 +1136,524 @@ namespace
         }
 
     private:
+        std::uint32_t pg_count_{0};
+        std::size_t max_chunk_bytes_{0};
         clusterdemo::PgLayout layout_;
         std::string base_dir_;
         std::vector<ClusterNode> nodes_;
+    };
+
+    using ReportSequenceMap = std::map<std::pair<std::size_t, std::uint32_t>, std::uint64_t>;
+
+    std::int32_t FindMemberRaftId(const clusterdemo::PgLayout &layout,
+                                  const std::uint32_t pg_id,
+                                  const std::string &store_id)
+    {
+        for (const auto &group : layout.groups)
+        {
+            if (group.pg_id != pg_id)
+            {
+                continue;
+            }
+            for (const auto &member : group.members)
+            {
+                if (member.store_id == store_id)
+                {
+                    return member.raft_id;
+                }
+            }
+        }
+        return 0;
+    }
+
+    bool ReportAllGroupStatuses(const clusterdemo::PgLayout &layout,
+                                std::vector<ClusterNode> &nodes,
+                                viewdemo::ViewNodeClient &monitor,
+                                ReportSequenceMap *sequences)
+    {
+        const auto now_ms = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count());
+        for (std::size_t i = 0; i < nodes.size(); ++i)
+        {
+            const auto store_id = nodes[i].store_id;
+            for (const auto &status : nodes[i].host->LocalStatuses())
+            {
+                const auto role = ToClientPgRole(status.role);
+                if (role == viewdemo::PgGroupRole::kUnspecified)
+                {
+                    continue;
+                }
+                auto &sequence =
+                    (*sequences)[{i, status.pg_id}];
+                viewdemo::ReportGroupStatusRequest report_request;
+                report_request.request_id =
+                    "report-" + store_id + "-" + std::to_string(status.pg_id) +
+                    "-" + std::to_string(sequence);
+                report_request.report = viewdemo::PgGroupStatusReport{
+                    .cluster_id = layout.cluster_id,
+                    .store_id = store_id,
+                    .raft_id =
+                        FindMemberRaftId(layout, status.pg_id, store_id),
+                    .incarnation_id = "inc-" + store_id,
+                    .sequence = sequence++,
+                    .pg_id = status.pg_id,
+                    .role = role,
+                    .term = status.term,
+                    .leader_store_id = FindLeaderStoreId(
+                        layout, status.pg_id, status.leader_id),
+                    .leader_raft_id =
+                        static_cast<std::int32_t>(status.leader_id),
+                    .observed_at_unix_ms = now_ms};
+                const auto report_result =
+                    monitor.ReportGroupStatus(report_request);
+                if (!report_result.transport_ok() ||
+                    !report_result.result.ok())
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    class StatusReporter
+    {
+    public:
+        StatusReporter(const clusterdemo::PgLayout &layout,
+                       std::vector<ClusterNode> &nodes,
+                       viewdemo::ViewNodeClient &monitor)
+            : layout_(layout), nodes_(nodes), monitor_(monitor)
+        {
+        }
+
+        ~StatusReporter() { Stop(); }
+
+        void Start()
+        {
+            if (running_)
+            {
+                return;
+            }
+            running_ = true;
+            thread_ = std::thread([this]()
+                                  {
+                                      while (running_)
+                                      {
+                                          ReportAllGroupStatuses(layout_,
+                                                                 nodes_,
+                                                                 monitor_,
+                                                                 &sequences_);
+                                          std::this_thread::sleep_for(
+                                              std::chrono::milliseconds(50));
+                                      }
+                                  });
+        }
+
+        void Stop()
+        {
+            running_ = false;
+            if (thread_.joinable())
+            {
+                thread_.join();
+            }
+        }
+
+    private:
+        const clusterdemo::PgLayout &layout_;
+        std::vector<ClusterNode> &nodes_;
+        viewdemo::ViewNodeClient &monitor_;
+        ReportSequenceMap sequences_;
+        std::thread thread_;
+        bool running_{false};
+    };
+
+    // ---------------- US2 fixture helpers ----------------
+
+    std::string MakeBinaryPattern(const std::size_t size,
+                                  const std::uint8_t seed)
+    {
+        std::string data(size, '\0');
+        for (std::size_t i = 0; i < size; ++i)
+        {
+            data[i] = static_cast<char>(
+                (static_cast<std::uint64_t>(i) * 131U + seed) & 0xffU);
+        }
+        return data;
+    }
+
+    std::uint64_t NowEpochMs()
+    {
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count());
+    }
+
+    class RunningMetadataNode
+    {
+    public:
+        explicit RunningMetadataNode(const std::string &base_dir)
+        {
+            const auto ports = ReserveLoopbackPorts(1);
+            if (ports.size() != 1U)
+            {
+                throw std::runtime_error("failed to reserve metadata port");
+            }
+            endpoint_ = "127.0.0.1:" + std::to_string(ports[0]);
+
+            raftdemo::NodeConfig config;
+            config.node_id = 1;
+            config.address = endpoint_;
+            config.election_timeout_min = std::chrono::milliseconds(120);
+            config.election_timeout_max = std::chrono::milliseconds(240);
+            config.heartbeat_interval = std::chrono::milliseconds(30);
+            config.rpc_deadline = std::chrono::milliseconds(500);
+            config.data_dir = base_dir + "/metadata/raft";
+
+            raftdemo::snapshotConfig snapshot_config;
+            snapshot_config.enabled = false;
+            snapshot_config.snapshot_dir = base_dir + "/metadata/snapshots";
+            snapshot_config.load_on_startup = false;
+
+            node_ = std::make_shared<raftdemo::MetadataNode>(
+                std::move(config), snapshot_config);
+            thread_ = std::thread([this]()
+                                  {
+                                      node_->Start();
+                                      node_->Wait();
+                                  });
+            if (!WaitUntil(
+                    [&]()
+                    {
+                        return node_->GetStatusSnapshot().role == "Leader";
+                    },
+                    std::chrono::milliseconds(5000)))
+            {
+                Stop();
+                throw std::runtime_error("metadata node did not become leader");
+            }
+        }
+
+        ~RunningMetadataNode() { Stop(); }
+
+        void Stop()
+        {
+            if (node_ != nullptr)
+            {
+                node_->Stop();
+            }
+            if (thread_.joinable())
+            {
+                thread_.join();
+            }
+        }
+
+        const std::shared_ptr<raftdemo::MetadataNode> &node() const
+        {
+            return node_;
+        }
+
+        const std::string &endpoint() const { return endpoint_; }
+
+    private:
+        std::string endpoint_;
+        std::shared_ptr<raftdemo::MetadataNode> node_;
+        std::thread thread_;
+    };
+
+    struct RecordedWrite
+    {
+        std::string request_id;
+        std::string node_id;
+        std::string endpoint;
+        std::optional<std::uint32_t> pg_id;
+        std::string chunk_id;
+    };
+
+    class RecordingStorageClient final : public storedemo::StorageTransferClient
+    {
+    public:
+        explicit RecordingStorageClient(
+            std::shared_ptr<storedemo::StorageTransferClient> inner)
+            : inner_(std::move(inner))
+        {
+        }
+
+        storedemo::StorageTransferWriteResult WriteChunk(
+            const storedemo::StorageTransferWriteRequest &request) override
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                writes_.push_back(RecordedWrite{
+                    .request_id = request.request_id,
+                    .node_id = request.target.node_id,
+                    .endpoint = request.target.endpoint,
+                    .pg_id = request.pg_id,
+                    .chunk_id = request.identity.chunk_id});
+            }
+            return inner_->WriteChunk(request);
+        }
+
+        storedemo::StorageTransferReadResult ReadChunk(
+            const storedemo::StorageTransferReadRequest &request) override
+        {
+            return inner_->ReadChunk(request);
+        }
+
+        std::vector<RecordedWrite> writes() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return writes_;
+        }
+
+    private:
+        std::shared_ptr<storedemo::StorageTransferClient> inner_;
+        mutable std::mutex mutex_;
+        std::vector<RecordedWrite> writes_;
+    };
+
+    class RecordingMetadataClient final
+        : public storedemo::MetadataTransferClient
+    {
+    public:
+        RecordingMetadataClient(std::shared_ptr<grpc::Channel> channel,
+                                std::string target_endpoint,
+                                storedemo::MetadataTransferClientConfig config = {})
+            : storedemo::MetadataTransferClient(
+                  std::move(channel), std::move(target_endpoint), config)
+        {
+        }
+
+        storedemo::MetadataTransferClientCreateWritePlanCallResult CreateWritePlan(
+            const storedemo::MetadataTransferCreateWritePlanRequest &request,
+            storedemo::MetadataTransferClientCallOptions options = {}) override
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                ++create_write_plan_calls;
+            }
+            return storedemo::MetadataTransferClient::CreateWritePlan(
+                request, options);
+        }
+
+        storedemo::MetadataTransferClientCommitObjectCallResult CommitObject(
+            const storedemo::MetadataTransferCommitObjectRequest &request,
+            storedemo::MetadataTransferClientCallOptions options = {}) override
+        {
+            std::function<void(const storedemo::MetadataTransferCommitObjectRequest &)>
+                hook;
+            bool fail = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                ++commit_calls;
+                commit_requests.push_back(request);
+                hook = before_commit;
+                fail = force_commit_failure;
+            }
+            if (hook)
+            {
+                hook(request);
+            }
+            if (fail)
+            {
+                storedemo::MetadataTransferClientCommitObjectCallResult failed;
+                failed.result.summary.status =
+                    storedemo::MetadataTransferStatusCode::kInternalError;
+                failed.result.summary.message = "forced CommitObject failure";
+                return failed;
+            }
+            return storedemo::MetadataTransferClient::CommitObject(
+                request, options);
+        }
+
+        int CreateWritePlanCalls() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return create_write_plan_calls;
+        }
+
+        int CommitCalls() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return commit_calls;
+        }
+
+        std::vector<storedemo::MetadataTransferCommitObjectRequest> Commits() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return commit_requests;
+        }
+
+        void SetBeforeCommit(
+            std::function<void(const storedemo::MetadataTransferCommitObjectRequest &)>
+                hook)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            before_commit = std::move(hook);
+        }
+
+        void SetForceCommitFailure(const bool fail)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            force_commit_failure = fail;
+        }
+
+    private:
+        mutable std::mutex mutex_;
+        int create_write_plan_calls{0};
+        int commit_calls{0};
+        std::vector<storedemo::MetadataTransferCommitObjectRequest> commit_requests;
+        std::function<void(const storedemo::MetadataTransferCommitObjectRequest &)>
+            before_commit;
+        bool force_commit_failure{false};
+    };
+
+    constexpr const char *kUs2Bucket = "bucket-us2";
+    constexpr std::uint64_t kUs2ChunkSize = 4U * 1024U * 1024U;
+
+    class Us2Fixture
+    {
+    public:
+        explicit Us2Fixture(const bool report_initial = true)
+            : cluster_(1U, kUs2ChunkSize)
+        {
+            const auto leader = cluster_.WaitForLeader(0);
+            if (!leader.has_value())
+            {
+                throw std::runtime_error("us2 pg0 leader not elected");
+            }
+            leader_ = *leader;
+
+            metadata_dir_ = MakeTempDir("us2_metadata");
+            metadata_node_ =
+                std::make_unique<RunningMetadataNode>(metadata_dir_);
+            raftdemo::MetadataCommand create_bucket;
+            create_bucket.command_type =
+                raftdemo::MetadataCommandType::kCreateBucket;
+            create_bucket.request_id = "us2-create-bucket";
+            raftdemo::BucketRecord bucket_record;
+            bucket_record.bucket = kUs2Bucket;
+            create_bucket.create_bucket =
+                raftdemo::CreateBucketCommandPayload{bucket_record};
+            create_bucket.request_context = raftdemo::RequestRecord{
+                "us2-create-bucket",
+                raftdemo::MetadataRequestType::kCreateBucket,
+                kUs2Bucket,
+                "",
+                "accepted",
+                0,
+                0,
+                std::nullopt};
+            const auto bucket_result = metadata_node_->node()->ProposeMetadata(
+                raftdemo::SerializeMetadataCommand(create_bucket));
+            if (!bucket_result.Ok())
+            {
+                throw std::runtime_error("failed to create bucket: " +
+                                         bucket_result.message);
+            }
+
+            directory_ =
+                std::make_shared<viewdemo::PgDirectory>(cluster_.layout());
+            monitor_ = std::make_unique<RunningMonitor>(directory_);
+            if (report_initial)
+            {
+                if (!ReportAllGroupStatuses(cluster_.layout(),
+                                            cluster_.nodes(),
+                                            monitor_->client(),
+                                            &report_sequences_))
+                {
+                    throw std::runtime_error("failed to report initial status");
+                }
+            }
+
+            storedemo::MetadataTransferClientConfig metadata_config;
+            metadata_config.create_write_plan_timeout =
+                std::chrono::milliseconds(3000);
+            metadata_config.commit_object_timeout =
+                std::chrono::milliseconds(5000);
+            metadata_config.head_object_timeout =
+                std::chrono::milliseconds(3000);
+            metadata_config.get_manifest_timeout =
+                std::chrono::milliseconds(3000);
+            auto channel = grpc::CreateChannel(
+                metadata_node_->endpoint(),
+                grpc::InsecureChannelCredentials());
+            if (!channel->WaitForConnected(
+                    std::chrono::system_clock::now() +
+                    std::chrono::seconds(5)))
+            {
+                throw std::runtime_error("metadata channel not connected");
+            }
+            recording_metadata_ = std::make_shared<RecordingMetadataClient>(
+                std::move(channel), metadata_node_->endpoint(), metadata_config);
+
+            storedemo::StorageTransferClientConfig storage_config;
+            storage_config.grpc_message_limit_bytes =
+                kUs2ChunkSize + (1024ULL * 1024ULL);
+            recording_storage_ = std::make_shared<RecordingStorageClient>(
+                storedemo::CreateGrpcStorageTransferClient(storage_config));
+        }
+
+        ~Us2Fixture()
+        {
+            reporter_.reset();
+            recording_storage_.reset();
+            recording_metadata_.reset();
+            monitor_.reset();
+            directory_.reset();
+            metadata_node_.reset();
+        }
+
+        Us1Cluster &cluster() { return cluster_; }
+        const LeaderInfo &initial_leader() const { return leader_; }
+        RunningMonitor &monitor() { return *monitor_; }
+        std::shared_ptr<viewdemo::PgDirectory> directory() { return directory_; }
+        raftdemo::MetadataNode &metadata_node()
+        {
+            return *metadata_node_->node();
+        }
+        std::shared_ptr<RecordingMetadataClient> recording_metadata()
+        {
+            return recording_metadata_;
+        }
+        std::shared_ptr<RecordingStorageClient> recording_storage()
+        {
+            return recording_storage_;
+        }
+
+        void StartReporter()
+        {
+            if (reporter_ == nullptr)
+            {
+                reporter_ = std::make_unique<StatusReporter>(
+                    cluster_.layout(),
+                    cluster_.nodes(),
+                    monitor_->client());
+                reporter_->Start();
+            }
+        }
+
+        std::string MakeSourceFile(const std::string &name,
+                                   const std::string &content)
+        {
+            const auto path = MakeTempDir("us2_file_" + name) + "/object.bin";
+            WriteFile(path, content);
+            return path;
+        }
+
+    private:
+        Us1Cluster cluster_;
+        LeaderInfo leader_;
+        std::string metadata_dir_;
+        std::unique_ptr<RunningMetadataNode> metadata_node_;
+        std::shared_ptr<viewdemo::PgDirectory> directory_;
+        std::unique_ptr<RunningMonitor> monitor_;
+        ReportSequenceMap report_sequences_;
+        std::shared_ptr<RecordingMetadataClient> recording_metadata_;
+        std::shared_ptr<RecordingStorageClient> recording_storage_;
+        std::unique_ptr<StatusReporter> reporter_;
     };
 
     // ---------------- US1 cluster integration ----------------
@@ -1112,55 +1678,11 @@ namespace
         auto directory =
             std::make_shared<viewdemo::PgDirectory>(layout);
         RunningMonitor monitor(directory);
-        for (std::size_t i = 0; i < nodes.size(); ++i)
-        {
-            const auto store_id = nodes[i].store_id;
-            std::int32_t raft_id = 0;
-            for (const auto &group : layout.groups)
-            {
-                for (const auto &member : group.members)
-                {
-                    if (member.store_id == store_id)
-                    {
-                        raft_id = member.raft_id;
-                        break;
-                    }
-                }
-            }
-            std::uint64_t sequence = 0;
-            for (const auto &status : nodes[i].host->LocalStatuses())
-            {
-                const auto role = ToClientPgRole(status.role);
-                if (role == viewdemo::PgGroupRole::kUnspecified)
-                {
-                    continue;
-                }
-                viewdemo::ReportGroupStatusRequest report_request;
-                report_request.request_id =
-                    "report-" + store_id + "-" +
-                    std::to_string(sequence);
-                report_request.report = viewdemo::PgGroupStatusReport{
-                    .cluster_id = kClusterId,
-                    .store_id = store_id,
-                    .raft_id = raft_id,
-                    .incarnation_id = "inc-" + store_id,
-                    .sequence = sequence++,
-                    .pg_id = status.pg_id,
-                    .role = role,
-                    .term = status.term,
-                    .leader_store_id = FindLeaderStoreId(
-                        layout, status.pg_id, status.leader_id),
-                    .leader_raft_id =
-                        static_cast<std::int32_t>(status.leader_id),
-                    .observed_at_unix_ms = 1000};
-                const auto report_result =
-                    monitor.client().ReportGroupStatus(report_request);
-                ASSERT_TRUE(report_result.transport_ok())
-                    << report_result.rpc.grpc_error_message;
-                ASSERT_TRUE(report_result.result.ok())
-                    << report_result.result.summary.message;
-            }
-        }
+        ReportSequenceMap sequences;
+        ASSERT_TRUE(ReportAllGroupStatuses(layout,
+                                           nodes,
+                                           monitor.client(),
+                                           &sequences));
 
         const auto pg0_chunk = MakeChunkForPg(0, "leaderChunk");
         const auto layout_result = monitor.client().GetLayout(
@@ -1481,5 +2003,505 @@ namespace
 
         server->Shutdown();
         server->Wait();
+    }
+
+    // ---------------- US2 client single-flight integration ----------------
+
+    TEST(DataRaftUs2Test, SingleFlightUploadTenMiBCommitsAndBecomesVisible)
+    {
+        Us2Fixture fixture;
+        fixture.StartReporter();
+        auto &cluster = fixture.cluster();
+        const auto leader = cluster.WaitForLeader(0);
+        ASSERT_TRUE(leader.has_value());
+
+        const std::string object_key = "obj-10m";
+        const std::string object_id = "obj-10m-id";
+        const std::string content =
+            MakeBinaryPattern(10U * 1024U * 1024U, 7U);
+        const auto path = fixture.MakeSourceFile("ten_m", content);
+
+        auto metadata = fixture.recording_metadata();
+        bool head_hidden_before_commit = false;
+        bool list_empty_before_commit = false;
+        metadata->SetBeforeCommit(
+            [&](const storedemo::MetadataTransferCommitObjectRequest &)
+            {
+                const auto head = metadata->HeadObject(
+                    {.request_id = "head-before-commit",
+                     .bucket = kUs2Bucket,
+                     .object_key = object_key,
+                     .object_id = object_id,
+                     .require_committed_visible = true});
+                head_hidden_before_commit =
+                    head.transport_ok() && !head.result.ok() &&
+                    !head.result.visible_for_read &&
+                    !head.result.object.has_value();
+                const auto listed =
+                    fixture.metadata_node()
+                        .GetMetadataStateMachineV2()
+                        ->ListObjects({.bucket = kUs2Bucket,
+                                       .prefix = object_key,
+                                       .limit = std::nullopt,
+                                       .continuation_token = ""});
+                list_empty_before_commit =
+                    listed.result.Ok() && listed.records.empty();
+            });
+
+        storedemo::PgObjectTransfer transfer(
+            fixture.monitor().client_ptr(),
+            metadata,
+            fixture.recording_storage());
+        const auto result = transfer.Upload(
+            {.request_id = "us2-upload-10m",
+             .cluster_id = kClusterId,
+             .bucket = kUs2Bucket,
+             .object_key = object_key,
+             .object_id = object_id,
+             .source_path = path,
+             .chunk_size = kUs2ChunkSize,
+             .client_time_unix_ms = NowEpochMs()});
+        ASSERT_TRUE(result.ok()) << result.error_detail;
+        ASSERT_TRUE(result.committed);
+        EXPECT_TRUE(head_hidden_before_commit);
+        EXPECT_TRUE(list_empty_before_commit);
+        EXPECT_EQ(result.write_chunk_attempts, 3U);
+        EXPECT_EQ(result.write_chunk_retries, 0U);
+        EXPECT_EQ(result.commit_attempts, 1U);
+        EXPECT_EQ(metadata->CreateWritePlanCalls(), 1);
+        EXPECT_EQ(metadata->CommitCalls(), 1);
+
+        const auto commits = metadata->Commits();
+        ASSERT_EQ(commits.size(), 1U);
+        const auto &commit = commits.front();
+        EXPECT_EQ(commit.request_id, "us2-upload-10m/commit");
+        ASSERT_TRUE(commit.manifest_version.has_value());
+        EXPECT_EQ(*commit.manifest_version, 1U);
+        ASSERT_TRUE(commit.chunk_size.has_value());
+        EXPECT_EQ(*commit.chunk_size, kUs2ChunkSize);
+        ASSERT_TRUE(commit.hash_version.has_value());
+        EXPECT_EQ(*commit.hash_version, 1U);
+        ASSERT_TRUE(commit.map_epoch.has_value());
+        EXPECT_EQ(*commit.map_epoch, kMapEpoch);
+        EXPECT_EQ(commit.object_checksum.size, content.size());
+        EXPECT_EQ(commit.object_checksum.checksum.value,
+                  ChecksumOf(content).value);
+        ASSERT_EQ(commit.committed_chunks.size(), 3U);
+
+        const std::size_t expected_sizes[3] = {
+            static_cast<std::size_t>(kUs2ChunkSize),
+            static_cast<std::size_t>(kUs2ChunkSize),
+            static_cast<std::size_t>(2U * 1024U * 1024U)};
+        std::uint64_t expected_offset = 0;
+        for (std::size_t i = 0; i < 3U; ++i)
+        {
+            const auto &chunk = commit.committed_chunks[i];
+            EXPECT_EQ(chunk.identity.chunk_index, i);
+            EXPECT_EQ(chunk.identity.offset, expected_offset);
+            EXPECT_EQ(chunk.size, expected_sizes[i]);
+            ASSERT_TRUE(chunk.pg_id.has_value());
+            EXPECT_EQ(*chunk.pg_id, 0U);
+            EXPECT_TRUE(chunk.replica_nodes.empty());
+            EXPECT_EQ(chunk.checksum.value,
+                      ChecksumOf(content.substr(expected_offset,
+                                                expected_sizes[i]))
+                          .value);
+            expected_offset += expected_sizes[i];
+        }
+
+        const auto writes = fixture.recording_storage()->writes();
+        ASSERT_EQ(writes.size(), 3U);
+        const auto leader_endpoint = cluster.EndpointForStore(leader->store_id);
+        for (std::size_t i = 0; i < writes.size(); ++i)
+        {
+            EXPECT_EQ(writes[i].request_id,
+                      "us2-upload-10m/chunk/" + std::to_string(i));
+            EXPECT_EQ(writes[i].node_id, leader->store_id);
+            EXPECT_EQ(writes[i].endpoint, leader_endpoint);
+            ASSERT_TRUE(writes[i].pg_id.has_value());
+            EXPECT_EQ(*writes[i].pg_id, 0U);
+        }
+
+        const auto head_after = metadata->HeadObject(
+            {.request_id = "head-after-commit",
+             .bucket = kUs2Bucket,
+             .object_key = object_key,
+             .object_id = object_id,
+             .require_committed_visible = true});
+        ASSERT_TRUE(head_after.transport_ok());
+        ASSERT_TRUE(head_after.result.ok());
+        ASSERT_TRUE(head_after.result.object.has_value());
+        EXPECT_EQ(head_after.result.object->state,
+                  raftdemo::ObjectState::COMMITTED);
+        EXPECT_TRUE(head_after.result.visible_for_read);
+        const auto listed_after =
+            fixture.metadata_node()
+                .GetMetadataStateMachineV2()
+                ->ListObjects({.bucket = kUs2Bucket,
+                               .prefix = object_key,
+                               .limit = std::nullopt,
+                               .continuation_token = ""});
+        ASSERT_TRUE(listed_after.result.Ok());
+        ASSERT_EQ(listed_after.records.size(), 1U);
+        EXPECT_EQ(listed_after.records.front().object_key, object_key);
+
+        std::string rebuilt;
+        const auto &leader_node = cluster.nodes()[leader->node_index];
+        for (const auto &chunk : commit.committed_chunks)
+        {
+            ReadChunkRequest read_request;
+            read_request.request_id = "verify-read";
+            read_request.chunk_id = chunk.identity.chunk_id;
+            const auto read = leader_node.store->ReadChunk(read_request);
+            ASSERT_EQ(read.status, StorageNodeStatusCode::kOk)
+                << read.error_detail;
+            rebuilt += read.payload;
+        }
+        EXPECT_EQ(rebuilt, content);
+    }
+
+    TEST(DataRaftUs2Test, UploadSizeMatrixAndEmptyObjectCommit)
+    {
+        Us2Fixture fixture;
+        fixture.StartReporter();
+        auto &cluster = fixture.cluster();
+        const auto leader = cluster.WaitForLeader(0);
+        ASSERT_TRUE(leader.has_value());
+        const auto leader_index = leader->node_index;
+        const auto leader_store = cluster.nodes()[leader_index].store;
+        auto metadata = fixture.recording_metadata();
+        auto storage_recorder = fixture.recording_storage();
+        storedemo::PgObjectTransfer transfer(
+            fixture.monitor().client_ptr(), metadata, storage_recorder);
+
+        struct Case
+        {
+            std::string name;
+            std::size_t size;
+            std::size_t expected_chunks;
+        };
+        const std::vector<Case> cases = {
+            {"empty", 0U, 0U},
+            {"one", 1U, 1U},
+            {"chunk_minus_one",
+             static_cast<std::size_t>(kUs2ChunkSize) - 1U,
+             1U},
+            {"chunk_exact", static_cast<std::size_t>(kUs2ChunkSize), 1U},
+            {"chunk_plus_one",
+             static_cast<std::size_t>(kUs2ChunkSize) + 1U,
+             2U}};
+
+        for (std::size_t case_index = 0; case_index < cases.size();
+             ++case_index)
+        {
+            const auto &test_case = cases[case_index];
+            const auto content = MakeBinaryPattern(
+                test_case.size,
+                static_cast<std::uint8_t>(11U + case_index));
+            const auto path =
+                fixture.MakeSourceFile(test_case.name, content);
+            const std::string request_id =
+                "us2-size-" + test_case.name;
+            const std::string object_key = "obj-" + test_case.name;
+            const std::string object_id = "obj-id-" + test_case.name;
+
+            const auto before_commit_calls = metadata->CommitCalls();
+            const auto before_plan_calls = metadata->CreateWritePlanCalls();
+            const auto before_writes = storage_recorder->writes().size();
+
+            std::uint64_t pg_log_before = 0;
+            if (test_case.expected_chunks == 0U)
+            {
+                pg_log_before = cluster.nodes()[leader_index]
+                                    .host->NodeForPg(0)
+                                    ->GetStatusSnapshot()
+                                    .last_log_index;
+            }
+
+            const auto result = transfer.Upload(
+                {.request_id = request_id,
+                 .cluster_id = kClusterId,
+                 .bucket = kUs2Bucket,
+                 .object_key = object_key,
+                 .object_id = object_id,
+                 .source_path = path,
+                 .chunk_size = kUs2ChunkSize,
+                 .client_time_unix_ms = NowEpochMs()});
+            ASSERT_TRUE(result.ok())
+                << test_case.name << ": " << result.error_detail;
+            ASSERT_TRUE(result.committed) << test_case.name;
+            EXPECT_EQ(result.write_chunk_attempts,
+                      test_case.expected_chunks)
+                << test_case.name;
+            EXPECT_EQ(result.write_chunk_retries, 0U) << test_case.name;
+            EXPECT_EQ(result.commit_attempts, 1U) << test_case.name;
+            EXPECT_EQ(metadata->CommitCalls(), before_commit_calls + 1)
+                << test_case.name;
+            EXPECT_EQ(metadata->CreateWritePlanCalls(),
+                      before_plan_calls + 1)
+                << test_case.name;
+            EXPECT_EQ(storage_recorder->writes().size(),
+                      before_writes + test_case.expected_chunks)
+                << test_case.name;
+
+            const auto commits = metadata->Commits();
+            ASSERT_FALSE(commits.empty());
+            const auto &commit = commits.back();
+            EXPECT_EQ(commit.committed_chunks.size(),
+                      test_case.expected_chunks)
+                << test_case.name;
+            ASSERT_TRUE(commit.manifest_version.has_value());
+            EXPECT_EQ(*commit.manifest_version, 1U);
+            ASSERT_TRUE(commit.chunk_size.has_value());
+            EXPECT_EQ(*commit.chunk_size, kUs2ChunkSize);
+            EXPECT_EQ(commit.object_checksum.size, test_case.size);
+
+            if (test_case.expected_chunks == 0U)
+            {
+                EXPECT_TRUE(commit.committed_chunks.empty());
+                EXPECT_EQ(cluster.nodes()[leader_index]
+                              .host->NodeForPg(0)
+                              ->GetStatusSnapshot()
+                              .last_log_index,
+                          pg_log_before);
+            }
+            else
+            {
+                std::uint64_t expected_offset = 0;
+                std::string rebuilt;
+                std::size_t remaining = test_case.size;
+                for (std::size_t i = 0;
+                     i < commit.committed_chunks.size();
+                     ++i)
+                {
+                    const auto &chunk = commit.committed_chunks[i];
+                    const auto expected_size =
+                        std::min<std::size_t>(kUs2ChunkSize, remaining);
+                    EXPECT_EQ(chunk.identity.chunk_index, i)
+                        << test_case.name;
+                    EXPECT_EQ(chunk.identity.offset, expected_offset)
+                        << test_case.name;
+                    EXPECT_EQ(chunk.size, expected_size)
+                        << test_case.name;
+                    ReadChunkRequest read_request;
+                    read_request.request_id = "verify-" + test_case.name;
+                    read_request.chunk_id = chunk.identity.chunk_id;
+                    const auto read =
+                        leader_store->ReadChunk(read_request);
+                    ASSERT_EQ(read.status, StorageNodeStatusCode::kOk)
+                        << read.error_detail;
+                    rebuilt += read.payload;
+                    expected_offset += expected_size;
+                    remaining -= expected_size;
+                }
+                EXPECT_EQ(rebuilt, content) << test_case.name;
+            }
+        }
+    }
+
+    TEST(DataRaftUs2Test, MetaCommitFailureKeepsObjectInvisible)
+    {
+        Us2Fixture fixture;
+        fixture.StartReporter();
+        const std::string object_key = "obj-fail";
+        const std::string object_id = "obj-fail-id";
+        const auto content = MakeBinaryPattern(1024U * 1024U, 3U);
+        const auto path = fixture.MakeSourceFile("commit_fail", content);
+        auto metadata = fixture.recording_metadata();
+        metadata->SetForceCommitFailure(true);
+
+        storedemo::PgObjectTransfer transfer(
+            fixture.monitor().client_ptr(),
+            metadata,
+            fixture.recording_storage());
+        const auto result = transfer.Upload(
+            {.request_id = "us2-commit-fail",
+             .cluster_id = kClusterId,
+             .bucket = kUs2Bucket,
+             .object_key = object_key,
+             .object_id = object_id,
+             .source_path = path,
+             .chunk_size = kUs2ChunkSize,
+             .client_time_unix_ms = NowEpochMs()});
+        EXPECT_FALSE(result.ok());
+        EXPECT_FALSE(result.committed);
+        EXPECT_TRUE(result.commit_attempted);
+        EXPECT_EQ(result.commit_attempts, 1U);
+        EXPECT_EQ(result.write_chunk_attempts, 1U);
+        EXPECT_EQ(metadata->CommitCalls(), 1);
+
+        const auto head = metadata->HeadObject(
+            {.request_id = "head-after-fail",
+             .bucket = kUs2Bucket,
+             .object_key = object_key,
+             .object_id = object_id,
+             .require_committed_visible = true});
+        ASSERT_TRUE(head.transport_ok());
+        EXPECT_FALSE(head.result.visible_for_read);
+        EXPECT_FALSE(head.result.object.has_value());
+        const auto listed =
+            fixture.metadata_node()
+                .GetMetadataStateMachineV2()
+                ->ListObjects({.bucket = kUs2Bucket,
+                               .prefix = object_key,
+                               .limit = std::nullopt,
+                               .continuation_token = ""});
+        ASSERT_TRUE(listed.result.Ok());
+        EXPECT_TRUE(listed.records.empty());
+    }
+
+    TEST(DataRaftUs2Test, FailoverRetrySingleFlightSucceeds)
+    {
+        Us2Fixture fixture;
+        fixture.StartReporter();
+        auto &cluster = fixture.cluster();
+        const auto old_leader = cluster.WaitForLeader(0);
+        ASSERT_TRUE(old_leader.has_value());
+        cluster.StopNode(old_leader->node_index);
+
+        const std::string object_key = "obj-failover";
+        const std::string object_id = "obj-failover-id";
+        const auto content = MakeBinaryPattern(
+            static_cast<std::size_t>(kUs2ChunkSize) + 16U, 5U);
+        const auto path = fixture.MakeSourceFile("failover", content);
+        auto metadata = fixture.recording_metadata();
+        auto storage_recorder = fixture.recording_storage();
+
+        storedemo::PgObjectTransfer transfer(
+            fixture.monitor().client_ptr(),
+            metadata,
+            storage_recorder,
+            storedemo::PgObjectTransferConfig{
+                .max_route_attempts = 200,
+                .max_write_attempts = 200,
+                .retry_backoff = std::chrono::milliseconds(30)});
+        const auto result = transfer.Upload(
+            {.request_id = "us2-failover",
+             .cluster_id = kClusterId,
+             .bucket = kUs2Bucket,
+             .object_key = object_key,
+             .object_id = object_id,
+             .source_path = path,
+             .chunk_size = kUs2ChunkSize,
+             .client_time_unix_ms = NowEpochMs()});
+        ASSERT_TRUE(result.ok()) << result.error_detail;
+        ASSERT_TRUE(result.committed);
+        EXPECT_EQ(result.commit_attempts, 1U);
+        EXPECT_GT(result.write_chunk_retries, 0U);
+
+        const auto new_leader = cluster.WaitForLeader(0);
+        ASSERT_TRUE(new_leader.has_value());
+        EXPECT_NE(new_leader->node_index, old_leader->node_index);
+        ASSERT_TRUE(WaitUntil(
+            [&]()
+            {
+                const auto route = viewdemo::ResolveRouteByPgId(
+                    fixture.monitor().client(), kClusterId, 0U);
+                return route.status == viewdemo::PgResolveStatus::kOk &&
+                       route.target.store_id == new_leader->store_id;
+            },
+            std::chrono::milliseconds(3000)));
+
+        const auto old_endpoint =
+            cluster.EndpointForStore(old_leader->store_id);
+        const auto new_endpoint =
+            cluster.EndpointForStore(new_leader->store_id);
+        const auto writes = storage_recorder->writes();
+        std::map<std::string, std::set<std::string>> request_ids_by_chunk;
+        bool has_new_leader_target = false;
+        for (const auto &write : writes)
+        {
+            EXPECT_TRUE(write.endpoint == old_endpoint ||
+                        write.endpoint == new_endpoint)
+                << write.endpoint;
+            EXPECT_EQ(write.request_id.rfind("us2-failover/chunk/", 0),
+                      0U)
+                << write.request_id;
+            request_ids_by_chunk[write.chunk_id].insert(write.request_id);
+            if (write.endpoint == new_endpoint)
+            {
+                has_new_leader_target = true;
+            }
+        }
+        EXPECT_TRUE(has_new_leader_target);
+        const std::size_t expected_chunks =
+            (content.size() + kUs2ChunkSize - 1U) / kUs2ChunkSize;
+        EXPECT_EQ(request_ids_by_chunk.size(), expected_chunks);
+        for (const auto &[chunk_id, ids] : request_ids_by_chunk)
+        {
+            EXPECT_EQ(ids.size(), 1U) << chunk_id;
+        }
+
+        const auto commits = metadata->Commits();
+        ASSERT_EQ(commits.size(), 1U);
+        const auto &commit = commits.front();
+        ASSERT_EQ(commit.committed_chunks.size(), expected_chunks);
+        std::string rebuilt;
+        auto &new_leader_store =
+            cluster.nodes()[new_leader->node_index].store;
+        for (const auto &chunk : commit.committed_chunks)
+        {
+            ReadChunkRequest read_request;
+            read_request.request_id = "verify-failover";
+            read_request.chunk_id = chunk.identity.chunk_id;
+            const auto read = new_leader_store->ReadChunk(read_request);
+            ASSERT_EQ(read.status, StorageNodeStatusCode::kOk)
+                << read.error_detail;
+            rebuilt += read.payload;
+        }
+        EXPECT_EQ(rebuilt, content);
+    }
+
+    TEST(DataRaftUs2Test, RetriesWhenNoLeaderReportedInitially)
+    {
+        Us2Fixture fixture(false);
+        auto &cluster = fixture.cluster();
+        const auto leader = cluster.WaitForLeader(0);
+        ASSERT_TRUE(leader.has_value());
+
+        StatusReporter reporter(cluster.layout(),
+                                cluster.nodes(),
+                                fixture.monitor().client());
+        std::thread starter(
+            [&]()
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                reporter.Start();
+            });
+
+        const std::string object_key = "obj-no-leader";
+        const std::string object_id = "obj-no-leader-id";
+        const auto content = MakeBinaryPattern(1024U * 1024U, 9U);
+        const auto path = fixture.MakeSourceFile("no_leader", content);
+
+        storedemo::PgObjectTransfer transfer(
+            fixture.monitor().client_ptr(),
+            fixture.recording_metadata(),
+            fixture.recording_storage(),
+            storedemo::PgObjectTransferConfig{
+                .max_route_attempts = 50,
+                .max_write_attempts = 4,
+                .retry_backoff = std::chrono::milliseconds(30)});
+        const auto result = transfer.Upload(
+            {.request_id = "us2-no-leader",
+             .cluster_id = kClusterId,
+             .bucket = kUs2Bucket,
+             .object_key = object_key,
+             .object_id = object_id,
+             .source_path = path,
+             .chunk_size = kUs2ChunkSize,
+             .client_time_unix_ms = NowEpochMs()});
+        starter.join();
+        reporter.Stop();
+
+        ASSERT_TRUE(result.ok()) << result.error_detail;
+        ASSERT_TRUE(result.committed);
+        EXPECT_EQ(result.write_chunk_attempts, 1U);
+        EXPECT_EQ(result.write_chunk_retries, 0U);
+        const auto writes = fixture.recording_storage()->writes();
+        ASSERT_EQ(writes.size(), 1U);
+        EXPECT_EQ(writes.front().node_id, leader->store_id);
+        EXPECT_EQ(writes.front().endpoint,
+                  cluster.EndpointForStore(leader->store_id));
     }
 } // namespace

@@ -98,6 +98,7 @@ namespace storedemo
         std::uint64_t size{0};
         ChunkChecksum checksum;
         std::vector<StorageNodeId> replica_nodes;
+        std::optional<std::uint32_t> pg_id;
     };
 
     // upload 本地准备出的 chunk facts。
@@ -139,6 +140,10 @@ namespace storedemo
         TransferObjectChecksumFacts object_checksum;
         std::vector<TransferCommittedChunk> chunks;
         std::uint64_t committed_at_unix_ms{0};
+        std::optional<std::uint32_t> manifest_version;
+        std::optional<std::uint64_t> chunk_size;
+        std::optional<std::uint32_t> hash_version;
+        std::optional<std::uint64_t> map_epoch;
     };
 
     struct ObjectTransferDiagnostic

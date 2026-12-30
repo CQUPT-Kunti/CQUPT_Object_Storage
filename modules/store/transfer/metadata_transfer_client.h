@@ -147,6 +147,10 @@ namespace storedemo
         raftdemo::ObjectState state{raftdemo::ObjectState::PENDING};
         std::uint64_t created_at_unix_ms{0};
         std::optional<std::uint64_t> committed_at_unix_ms;
+        std::optional<std::uint32_t> manifest_version;
+        std::optional<std::uint64_t> chunk_size;
+        std::optional<std::uint32_t> hash_version;
+        std::optional<std::uint64_t> map_epoch;
     };
 
     // CreateWritePlan 是 transfer 侧的逻辑边界。
@@ -189,6 +193,10 @@ namespace storedemo
         TransferObjectChecksumFacts object_checksum;
         std::vector<TransferCommittedChunk> committed_chunks;
         std::uint64_t client_time_unix_ms{0};
+        std::optional<std::uint32_t> manifest_version;
+        std::optional<std::uint64_t> chunk_size;
+        std::optional<std::uint32_t> hash_version;
+        std::optional<std::uint64_t> map_epoch;
     };
 
     struct MetadataTransferCommitObjectResult
@@ -290,24 +298,24 @@ namespace storedemo
 
         // 申请写入计划只返回 metadata/control-plane facts。
         // 这里不返回真实 payload，也不授予对象可见性 authority。
-        MetadataTransferClientCreateWritePlanCallResult CreateWritePlan(
+        virtual MetadataTransferClientCreateWritePlanCallResult CreateWritePlan(
             const MetadataTransferCreateWritePlanRequest &request,
             MetadataTransferClientCallOptions options = {});
 
         // CommitObject 只提交 chunk manifest facts；对象是否真正 COMMITTED 可见
         // 仍由 MetadataNode / Raft quorum 的权威结果决定。
-        MetadataTransferClientCommitObjectCallResult CommitObject(
+        virtual MetadataTransferClientCommitObjectCallResult CommitObject(
             const MetadataTransferCommitObjectRequest &request,
             MetadataTransferClientCallOptions options = {});
 
         // HeadObject 只返回对象概要与可见性诊断，不驱动下载编排。
-        MetadataTransferClientHeadObjectCallResult HeadObject(
+        virtual MetadataTransferClientHeadObjectCallResult HeadObject(
             const MetadataTransferHeadObjectRequest &request,
             MetadataTransferClientCallOptions options = {});
 
         // GetObjectManifest 只返回下载所需的 COMMITTED manifest facts。
         // 它不负责读取 chunk payload，也不实现副本选择或 checksum 校验。
-        MetadataTransferClientGetObjectManifestCallResult GetObjectManifest(
+        virtual MetadataTransferClientGetObjectManifestCallResult GetObjectManifest(
             const MetadataTransferGetObjectManifestRequest &request,
             MetadataTransferClientCallOptions options = {});
 
