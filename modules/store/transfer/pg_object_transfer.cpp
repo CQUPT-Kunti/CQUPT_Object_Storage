@@ -12,6 +12,7 @@
 #include <limits>
 #include <stdexcept>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 
 namespace storedemo
@@ -137,6 +138,157 @@ namespace storedemo
             diagnostic.offset = offset;
             diagnostic.retryable = retryable;
             result->diagnostics.push_back(std::move(diagnostic));
+        }
+
+        void FailDownload(PgDownloadResult *result,
+                          const ObjectTransferStatusCode status,
+                          std::string detail,
+                          const std::uint32_t chunk_index = 0,
+                          const std::uint64_t offset = 0,
+                          const ChunkId &chunk_id = {},
+                          const std::string &endpoint = {},
+                          const bool retryable = false)
+        {
+            result->status = status;
+            result->error_detail = detail;
+            result->session.stage = ObjectTransferStage::kFailed;
+
+            TransferFailureSummary failure;
+            failure.status = status;
+            failure.error_detail = result->error_detail;
+            failure.endpoint = endpoint;
+            failure.chunk_id = chunk_id;
+            failure.chunk_index = chunk_index;
+            failure.offset = offset;
+            failure.retryable = retryable;
+            result->session.failure = failure;
+
+            ObjectTransferDiagnostic diagnostic;
+            diagnostic.status = status;
+            diagnostic.message = result->error_detail;
+            diagnostic.request_id = result->session.request_id;
+            diagnostic.endpoint = endpoint;
+            diagnostic.chunk_id = chunk_id;
+            diagnostic.chunk_index = chunk_index;
+            diagnostic.offset = offset;
+            diagnostic.retryable = retryable;
+            result->diagnostics.push_back(std::move(diagnostic));
+        }
+
+        bool ValidateDownloadRequest(const PgDownloadRequest &request,
+                                     std::string *error_detail)
+        {
+            if (request.request_id.empty() || request.cluster_id.empty() ||
+                request.bucket.empty() || request.object_key.empty() ||
+                request.destination_path.empty())
+            {
+                *error_detail =
+                    "request_id/cluster_id/bucket/object_key/destination_path must not be empty";
+                return false;
+            }
+            return true;
+        }
+
+        bool IsSha256HexValue(const std::string &value)
+        {
+            if (value.size() != 64U)
+            {
+                return false;
+            }
+            for (const char c : value)
+            {
+                const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                                 (c >= 'A' && c <= 'F');
+                if (!hex)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // COMMITTED 清单必须是 PG 单格式（manifest_version=1）且结构自洽。
+        bool ValidateCommittedManifest(const TransferCommittedManifest &manifest,
+                                       const viewdemo::PgLayoutInfo &layout,
+                                       std::string *error_detail)
+        {
+            auto fail = [error_detail](std::string message)
+            {
+                *error_detail = std::move(message);
+                return false;
+            };
+            if (!manifest.manifest_version.has_value() ||
+                *manifest.manifest_version != kPgManifestVersionV2)
+            {
+                return fail("manifest_version must be 1");
+            }
+            if (!manifest.chunk_size.has_value() || *manifest.chunk_size == 0)
+            {
+                return fail("chunk_size must be greater than zero");
+            }
+            if (!manifest.hash_version.has_value() ||
+                *manifest.hash_version != layout.hash_version)
+            {
+                return fail("hash_version does not match current layout");
+            }
+            if (!manifest.map_epoch.has_value() || *manifest.map_epoch == 0)
+            {
+                return fail("map_epoch must be >= 1");
+            }
+
+            const auto size = manifest.object_checksum.size;
+            if (size == 0 && !manifest.chunks.empty())
+            {
+                return fail("empty object must not carry chunks");
+            }
+            if (size > 0 && manifest.chunks.empty())
+            {
+                return fail("non-empty object must carry chunks");
+            }
+
+            uint64_t expected_offset = 0;
+            std::unordered_set<std::string> seen_chunk_ids;
+            for (std::size_t index = 0; index < manifest.chunks.size(); ++index)
+            {
+                const auto &chunk = manifest.chunks[index];
+                if (chunk.size == 0)
+                {
+                    return fail("chunk size must be greater than zero");
+                }
+                if (chunk.identity.offset != expected_offset)
+                {
+                    return fail("chunk offsets must be contiguous from zero");
+                }
+                if (chunk.identity.offset > size ||
+                    chunk.size > size - chunk.identity.offset)
+                {
+                    return fail("chunk exceeds object size");
+                }
+                if (chunk.identity.object_id != manifest.object_id ||
+                    chunk.identity.version != manifest.version ||
+                    chunk.identity.chunk_index != static_cast<std::uint32_t>(index))
+                {
+                    return fail("chunk identity does not match object manifest");
+                }
+                if (!chunk.pg_id.has_value())
+                {
+                    return fail("chunk pg_id is required");
+                }
+                if (!IsSha256HexValue(chunk.checksum.value))
+                {
+                    return fail("chunk checksum must be a 64-char SHA256 hex");
+                }
+                if (!seen_chunk_ids.insert(chunk.identity.chunk_id).second)
+                {
+                    return fail("duplicate chunk_id");
+                }
+                expected_offset += chunk.size;
+            }
+            if (expected_offset != size)
+            {
+                return fail("chunk sizes must sum to object size");
+            }
+            return true;
         }
 
         std::string SelectMetadataEndpoint(const viewdemo::ClusterViewSnapshot &snapshot)
@@ -472,8 +624,6 @@ namespace storedemo
              .object_id = request.object_id,
              .expected_object_checksum = object_checksum,
              .chunk_size = request.chunk_size,
-             .desired_replica_count = 1,
-             .minimum_successful_writes = 1,
              .client_time_unix_ms = request.client_time_unix_ms});
         AppendMetadataDiagnostics(plan_call.result.diagnostics,
                                   &result.diagnostics);
@@ -852,6 +1002,402 @@ namespace storedemo
                 ? *commit_call.result.committed_manifest
                 : manifest;
         session.committed_visible = true;
+        session.final_checksum_verified = true;
+        session.stage = ObjectTransferStage::kCompleted;
+        result.status = ObjectTransferStatusCode::kOk;
+        return result;
+    }
+
+    PgDownloadResult PgObjectTransfer::Download(
+        const PgDownloadRequest &request) const
+    {
+        PgDownloadResult result;
+        auto &session = result.session;
+        session.direction = ObjectTransferDirection::kDownload;
+        session.stage = ObjectTransferStage::kPreparing;
+        session.request_id = request.request_id;
+        session.cluster_id = request.cluster_id;
+        session.bucket = request.bucket;
+        session.object_key = request.object_key;
+        session.object_id = request.object_id;
+        session.destination_path = request.destination_path;
+        session.concurrency = 1;
+
+        std::string validation_error;
+        if (!ValidateDownloadRequest(request, &validation_error))
+        {
+            FailDownload(&result,
+                         ObjectTransferStatusCode::kInvalidArgument,
+                         validation_error);
+            return result;
+        }
+
+        // 1. 布局。
+        const auto layout_call = view_client_->GetLayout(
+            viewdemo::GetLayoutRequest{.request_id = request.request_id,
+                                       .cluster_id = request.cluster_id});
+        if (!layout_call.transport_ok() || !layout_call.result.ok())
+        {
+            FailDownload(&result,
+                         layout_call.transport_ok()
+                             ? MapViewStatus(layout_call.result.summary.status)
+                             : ObjectTransferStatusCode::kDiscoveryUnavailable,
+                         layout_call.transport_ok()
+                             ? "GetLayout failed: " +
+                                   layout_call.result.summary.message
+                             : "GetLayout RPC failed: " +
+                                   layout_call.rpc.grpc_error_message);
+            return result;
+        }
+        const auto layout = layout_call.result.layout;
+        if (layout.pg_count == 0 ||
+            layout.hash_version != clusterdemo::kPgHashVersionV1 ||
+            (!layout.cluster_id.empty() &&
+             layout.cluster_id != request.cluster_id))
+        {
+            FailDownload(&result,
+                         ObjectTransferStatusCode::kInvalidArgument,
+                         "layout is invalid: hash_version/pg_count/cluster_id");
+            return result;
+        }
+
+        // 2. 发现 Metadata 并读取 COMMITTED PG 清单。
+        session.stage = ObjectTransferStage::kDiscoveringMetadata;
+        const auto metadata_selection = ResolveMetadataClient(
+            *view_client_,
+            metadata_client_,
+            request.request_id,
+            request.cluster_id,
+            &result.diagnostics);
+        if (metadata_selection.client == nullptr)
+        {
+            FailDownload(&result,
+                         metadata_selection.status,
+                         metadata_selection.error_detail);
+            return result;
+        }
+        const auto &metadata_client = metadata_selection.client;
+
+        session.stage = ObjectTransferStage::kFetchingManifest;
+        const auto manifest_call = metadata_client->GetObjectManifest(
+            {.request_id = request.request_id,
+             .bucket = request.bucket,
+             .object_key = request.object_key,
+             .object_id = request.object_id,
+             .version = request.version,
+             .require_committed_visible = true});
+        AppendMetadataDiagnostics(manifest_call.result.diagnostics,
+                                  &result.diagnostics);
+        if (!manifest_call.transport_ok() || !manifest_call.result.ok() ||
+            !manifest_call.result.manifest.has_value())
+        {
+            FailDownload(&result,
+                         MapMetadataStatus(manifest_call.result.summary.status),
+                         manifest_call.transport_ok()
+                             ? "Metadata GetObjectManifest failed: " +
+                                   manifest_call.result.summary.message
+                             : "Metadata GetObjectManifest RPC failed: " +
+                                   manifest_call.rpc.grpc_error_message);
+            return result;
+        }
+        const TransferCommittedManifest manifest =
+            *manifest_call.result.manifest;
+        result.manifest = manifest;
+        session.object_id = manifest.object_id;
+        session.version = manifest.version;
+        session.total_bytes = manifest.object_checksum.size;
+        session.total_chunks =
+            static_cast<std::uint32_t>(manifest.chunks.size());
+
+        std::string manifest_error;
+        if (!ValidateCommittedManifest(manifest, layout, &manifest_error))
+        {
+            FailDownload(&result,
+                         ObjectTransferStatusCode::kMetadataRejected,
+                         "committed manifest is invalid: " + manifest_error);
+            return result;
+        }
+
+        // 3. 目标文件冲突检查与临时文件准备。
+        std::error_code ec;
+        if (std::filesystem::exists(request.destination_path, ec))
+        {
+            FailDownload(&result,
+                         ObjectTransferStatusCode::kConflict,
+                         "destination_path already exists: " +
+                             request.destination_path.string());
+            return result;
+        }
+        const auto temp_path = std::filesystem::path(
+            request.destination_path.string() + ".partial");
+        std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
+        if (!output.is_open())
+        {
+            FailDownload(&result,
+                         ObjectTransferStatusCode::kIoError,
+                         "failed to open temporary download file: " +
+                             temp_path.string());
+            return result;
+        }
+        auto discard_temp = [&output, &temp_path]()
+        {
+            output.close();
+            std::error_code cleanup_ec;
+            std::filesystem::remove(temp_path, cleanup_ec);
+        };
+
+        auto checksum_state = CreateTransferChecksumState();
+        checksum_state->Reset();
+
+        const std::uint32_t max_route_attempts =
+            std::max<std::uint32_t>(1U, config_.max_route_attempts);
+        const std::uint32_t max_read_attempts =
+            std::max<std::uint32_t>(1U, config_.max_read_attempts);
+
+        // 4. 逐块按 pg_id 路由当前 Leader 读取；禁止回退非 Leader 成员。
+        session.stage = ObjectTransferStage::kDownloadingChunks;
+        uint64_t expected_offset = 0;
+        for (std::size_t index = 0; index < manifest.chunks.size(); ++index)
+        {
+            const auto &chunk = manifest.chunks[index];
+            const auto chunk_index = static_cast<std::uint32_t>(index);
+            const auto offset = expected_offset;
+            expected_offset += chunk.size;
+
+            ChunkIdentity identity = chunk.identity;
+            identity.offset = offset;
+
+            StorageTransferTarget target;
+            viewdemo::PgRouteTarget current_route;
+            bool have_target = false;
+            bool read_completed = false;
+            std::uint32_t route_attempts = 0;
+            std::uint32_t read_calls = 0;
+            std::uint32_t same_target_retries = 0;
+            StorageTransferReadResult last_read;
+            std::string payload;
+
+            while (true)
+            {
+                if (!have_target)
+                {
+                    if (route_attempts >= max_route_attempts)
+                    {
+                        discard_temp();
+                        FailDownload(&result,
+                                     ObjectTransferStatusCode::kDiscoveryUnavailable,
+                                     "failed to resolve PG leader after route attempts",
+                                     chunk_index,
+                                     offset,
+                                     identity.chunk_id,
+                                     target.endpoint,
+                                     true);
+                        return result;
+                    }
+                    ++route_attempts;
+                    const auto route = viewdemo::ResolveRouteByPgId(
+                        *view_client_, request.cluster_id, *chunk.pg_id);
+                    if (route.status == viewdemo::PgResolveStatus::kOk)
+                    {
+                        current_route = route.target;
+                        target.node_id = route.target.store_id;
+                        target.endpoint = route.target.data_endpoint;
+                        have_target = true;
+                        same_target_retries = 0;
+                    }
+                    else if (route.status ==
+                                 viewdemo::PgResolveStatus::kNoLeader ||
+                             route.status ==
+                                 viewdemo::PgResolveStatus::kTransportError)
+                    {
+                        SleepBackoff(config_.retry_backoff);
+                        continue;
+                    }
+                    else
+                    {
+                        discard_temp();
+                        FailDownload(&result,
+                                     ObjectTransferStatusCode::kDiscoveryUnavailable,
+                                     "route resolution failed: " + route.message,
+                                     chunk_index,
+                                     offset,
+                                     identity.chunk_id);
+                        return result;
+                    }
+                }
+
+                if (read_calls >= max_read_attempts)
+                {
+                    discard_temp();
+                    FailDownload(&result,
+                                 ObjectTransferStatusCode::kTimeout,
+                                 "ReadChunk attempts exhausted; last_status=" +
+                                     std::string(ToString(last_read.status)) +
+                                     " " + last_read.error_detail,
+                                 chunk_index,
+                                 offset,
+                                 identity.chunk_id,
+                                 target.endpoint,
+                                 true);
+                    return result;
+                }
+
+                StorageTransferReadRequest read_request;
+                read_request.request_id = request.request_id + "/chunk/" +
+                                          std::to_string(chunk_index);
+                read_request.target = target;
+                read_request.identity = identity;
+                read_request.expected_checksum = chunk.checksum;
+                read_request.verify_checksum = true;
+
+                ++read_calls;
+                ++result.read_chunk_attempts;
+                last_read = storage_client_->ReadChunk(read_request);
+
+                if (last_read.ok())
+                {
+                    payload = std::move(last_read.payload);
+                    read_completed = true;
+                    break;
+                }
+
+                if (IsRetriableStatus(last_read.status))
+                {
+                    SleepBackoff(config_.retry_backoff);
+                    // 只有一次同目标重试机会；之后重新解析 Leader。
+                    if (same_target_retries < 1U)
+                    {
+                        ++same_target_retries;
+                    }
+                    else
+                    {
+                        same_target_retries = 0;
+                        have_target = false;
+                        target = {};
+                    }
+                    continue;
+                }
+
+                discard_temp();
+                FailDownload(
+                    &result,
+                    last_read.status ==
+                            StorageNodeStatusCode::kChecksumMismatch
+                        ? ObjectTransferStatusCode::kChecksumMismatch
+                        : ObjectTransferStatusCode::kStorageRejected,
+                    "ReadChunk rejected: " + last_read.error_detail,
+                    chunk_index,
+                    offset,
+                    identity.chunk_id,
+                    target.endpoint);
+                return result;
+            }
+
+            if (!read_completed ||
+                payload.size() != static_cast<std::size_t>(chunk.size))
+            {
+                discard_temp();
+                FailDownload(&result,
+                             ObjectTransferStatusCode::kChecksumMismatch,
+                             "ReadChunk returned payload with unexpected size",
+                             chunk_index,
+                             offset,
+                             identity.chunk_id);
+                return result;
+            }
+
+            const auto update = checksum_state->Append(
+                {.chunk_index = chunk_index,
+                 .offset = offset,
+                 .payload = payload,
+                 .expected_chunk_checksum = chunk.checksum});
+            if (!update.ok())
+            {
+                discard_temp();
+                FailDownload(&result,
+                             update.status ==
+                                     ObjectTransferStatusCode::kChecksumMismatch
+                                 ? ObjectTransferStatusCode::kChecksumMismatch
+                                 : ObjectTransferStatusCode::kInternalError,
+                             "chunk checksum verification failed: " +
+                                 update.error_detail,
+                             chunk_index,
+                             offset,
+                             identity.chunk_id);
+                return result;
+            }
+
+            output.write(payload.data(),
+                         static_cast<std::streamsize>(payload.size()));
+            if (!output)
+            {
+                discard_temp();
+                FailDownload(&result,
+                             ObjectTransferStatusCode::kIoError,
+                             "failed to write downloaded chunk to temporary file",
+                             chunk_index,
+                             offset,
+                             identity.chunk_id);
+                return result;
+            }
+
+            session.bytes_completed += chunk.size;
+            session.chunks_completed += 1;
+        }
+
+        output.flush();
+        output.close();
+        if (!output)
+        {
+            discard_temp();
+            FailDownload(&result,
+                         ObjectTransferStatusCode::kIoError,
+                         "failed to flush temporary download file");
+            return result;
+        }
+
+        // 5. 对象级校验通过后才 rename 发布目标文件。
+        session.stage = ObjectTransferStage::kVerifyingChecksums;
+        const auto finalize = checksum_state->Finalize();
+        if (!finalize.ok())
+        {
+            discard_temp();
+            FailDownload(&result,
+                         ObjectTransferStatusCode::kInternalError,
+                         "failed to finalize downloaded object checksum: " +
+                             finalize.error_detail);
+            return result;
+        }
+        result.downloaded_object_checksum = finalize.object_checksum;
+
+        const bool size_matches =
+            finalize.object_checksum.size == manifest.object_checksum.size;
+        const bool checksum_matches =
+            manifest.object_checksum.checksum.IsSet() &&
+            finalize.object_checksum.checksum.value ==
+                manifest.object_checksum.checksum.value;
+        if (!size_matches || !checksum_matches)
+        {
+            discard_temp();
+            FailDownload(&result,
+                         ObjectTransferStatusCode::kChecksumMismatch,
+                         "downloaded object checksum does not match committed manifest");
+            return result;
+        }
+
+        std::error_code rename_ec;
+        std::filesystem::rename(temp_path, request.destination_path, rename_ec);
+        if (rename_ec)
+        {
+            discard_temp();
+            FailDownload(&result,
+                         ObjectTransferStatusCode::kIoError,
+                         "failed to publish downloaded file: " +
+                             rename_ec.message());
+            return result;
+        }
+
+        result.checksum_verified = true;
         session.final_checksum_verified = true;
         session.stage = ObjectTransferStage::kCompleted;
         result.status = ObjectTransferStatusCode::kOk;

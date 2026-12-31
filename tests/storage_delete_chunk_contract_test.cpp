@@ -239,7 +239,11 @@ namespace
             size,
             etag,
             std::move(chunks),
-            commit_time};
+            commit_time,
+            1U,
+            size,
+            1U,
+            1U};
         command.request_context = raftdemo::RequestRecord{
             request_id,
             raftdemo::MetadataRequestType::kCommitObject,
@@ -258,7 +262,7 @@ namespace
             .chunk_id = metadata.identity.chunk_id,
             .offset = metadata.identity.offset,
             .size = metadata.size,
-            .replica_nodes = {metadata.node_id},
+            .pg_id = 0U,
             .checksum = metadata.checksum.value};
     }
 

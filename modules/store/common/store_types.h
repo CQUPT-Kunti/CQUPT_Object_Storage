@@ -54,6 +54,35 @@ namespace storedemo
     bool IsReadableChunkState(ChunkState state);
     bool IsTerminalChunkState(ChunkState state);
 
+    enum class StorageNodeHealth : std::uint8_t
+    {
+        kHealthy = 0,
+        kDegraded = 1,
+        kReadOnly = 2,
+        kUnavailable = 3,
+        kDraining = 4,
+    };
+
+    enum class StorageNodeDiskPressure : std::uint8_t
+    {
+        kLow = 0,
+        kMedium = 1,
+        kHigh = 2,
+        kFull = 3,
+    };
+
+    const char *ToString(StorageNodeHealth health);
+    const char *ToString(StorageNodeDiskPressure pressure);
+
+    struct StorageNodeLoadSnapshot
+    {
+        std::uint32_t active_reads{0};
+        std::uint32_t active_writes{0};
+        std::uint32_t queued_ops{0};
+
+        [[nodiscard]] std::uint64_t TotalInflight() const;
+    };
+
     struct ChunkIdentity;
 
     inline constexpr char kChunkIdSeparator = '~';

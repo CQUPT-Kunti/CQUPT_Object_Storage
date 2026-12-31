@@ -990,13 +990,13 @@ TEST(RaftSplitBrainTest, AppendEntriesRejectionIncludesFastBacktrackHint) {
   auto* first = append.add_entries();
   first->set_index(1);
   first->set_term(1);
-  first->set_command(SerializeMetadataCommand(
+  first->set_payload(SerializeMetadataCommand(
       test::MakeCreateBucketCommand("fast-backtrack-bucket", "fast-backtrack-request-1")));
 
   auto* second = append.add_entries();
   second->set_index(2);
   second->set_term(2);
-  second->set_command(SerializeMetadataCommand(
+  second->set_payload(SerializeMetadataCommand(
       test::MakeCreateBucketCommand("fast-backtrack-bucket-2", "fast-backtrack-request-2")));
 
   raft::AppendEntriesResponse append_response;
@@ -1056,7 +1056,7 @@ TEST(RaftSplitBrainTest, InstallSnapshotDiscardsSuffixWhenBoundaryTermDiffers) {
   auto* first = append.add_entries();
   first->set_index(1);
   first->set_term(1);
-  first->set_command(SerializeMetadataCommand(
+  first->set_payload(SerializeMetadataCommand(
       test::MakeCreateBucketCommand(
           "before-snapshot-bucket",
           "before-snapshot-request")));
@@ -1064,7 +1064,7 @@ TEST(RaftSplitBrainTest, InstallSnapshotDiscardsSuffixWhenBoundaryTermDiffers) {
   auto* divergent = append.add_entries();
   divergent->set_index(2);
   divergent->set_term(2);
-  divergent->set_command(SerializeMetadataCommand(
+  divergent->set_payload(SerializeMetadataCommand(
       test::MakeCreateBucketCommand(
           "divergent-suffix-bucket",
           "divergent-suffix-request")));
@@ -1127,7 +1127,7 @@ TEST(RaftSplitBrainTest, InstallSnapshotDiscardsSuffixWhenBoundaryTermDiffers) {
   auto* replacement_entry = replacement.add_entries();
   replacement_entry->set_index(2);
   replacement_entry->set_term(3);
-  replacement_entry->set_command(SerializeMetadataCommand(
+  replacement_entry->set_payload(SerializeMetadataCommand(
       test::MakeCreateBucketCommand(
           "replacement-suffix-bucket",
           "replacement-suffix-request")));

@@ -668,22 +668,24 @@ namespace raftdemo
       request.set_size(1024);
       request.set_etag("etag-commit-" + object_id);
       request.set_client_time_unix_ms(1710000002000ULL);
+      request.set_manifest_version(1);
+      request.set_chunk_size(512);
+      request.set_hash_version(1);
+      request.set_map_epoch(1);
 
       auto *chunk_a = request.add_chunks();
-      chunk_a->set_chunk_id(object_id + "-chunk-a");
+      chunk_a->set_chunk_id(object_id + "~1~0");
       chunk_a->set_offset(0);
       chunk_a->set_size(512);
-      chunk_a->add_replica_nodes("node-a");
-      chunk_a->add_replica_nodes("node-b");
-      chunk_a->set_checksum("checksum-a");
+      chunk_a->set_pg_id(0);
+      chunk_a->set_checksum(std::string(64U, 'a'));
 
       auto *chunk_b = request.add_chunks();
-      chunk_b->set_chunk_id(object_id + "-chunk-b");
+      chunk_b->set_chunk_id(object_id + "~1~1");
       chunk_b->set_offset(512);
       chunk_b->set_size(512);
-      chunk_b->add_replica_nodes("node-b");
-      chunk_b->add_replica_nodes("node-c");
-      chunk_b->set_checksum("checksum-b");
+      chunk_b->set_pg_id(1);
+      chunk_b->set_checksum(std::string(64U, 'b'));
       return request;
     }
 
@@ -1510,7 +1512,6 @@ namespace raftdemo
       auto request_a = MakeCreateObjectRequest(
           "fingerprint-concurrent-create", bucket, "object/conflict", "obj-conflict");
       auto request_b = request_a;
-      request_b.set_size(2048);
       request_b.set_etag("etag-conflict-overwrite");
 
       raft::CreateObjectResponse response_a;

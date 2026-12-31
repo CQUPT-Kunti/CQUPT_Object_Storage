@@ -52,7 +52,6 @@ TEST(MetadataStateMachineTest, RaftNodeDefaultStateMachineWiringUsesMetadataStat
     raftdemo::MetadataNode node(MakeSingleNodeConfig(root), MakeSingleNodeSnapshotConfig(root));
 
     EXPECT_NE(node.GetMetadataStateMachineV2(), nullptr);
-    EXPECT_EQ(node.GetMetadataStateMachine(), nullptr);
     EXPECT_EQ(node.GetMetadataStateMachineV2()->LastAppliedIndex(), 0U);
     EXPECT_EQ(node.GetMetadataStateMachineV2()->LastAppliedTerm(), 0U);
 }
@@ -61,7 +60,7 @@ TEST(MetadataStateMachineTest, SkeletonApplyAndSnapshotReturnExplicitResults)
 {
     raftdemo::MetadataStateMachine machine;
 
-    const raftdemo::ApplyResult apply = machine.Apply(1, "placeholder-command");
+    const raftdemo::ApplyResult apply = raftdemo::test::ApplyCommandPayload(machine, 1, "placeholder-command");
     EXPECT_FALSE(apply.Ok);
     EXPECT_EQ(apply.message, "failed to parse metadata command");
     EXPECT_EQ(machine.LastAppliedIndex(), 0U);
@@ -129,20 +128,20 @@ TEST(MetadataStateMachineTest, DeleteBucketApplyMarksBucketDeletedAndUpdatesAppl
 TEST(MetadataStateMachineTest, RepeatedOrUnsupportedBucketCommandsReturnExplicitErrors)
 {
     raftdemo::MetadataStateMachine machine;
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            20,
                            raftdemo::SerializeMetadataCommand(
                                MakeCreateBucketCommand("bucket-c", "create-bucket-3")))
                     .Ok);
 
-    const raftdemo::ApplyResult duplicate_create = machine.Apply(
+    const raftdemo::ApplyResult duplicate_create = raftdemo::test::ApplyCommandPayload(machine, 
         21, raftdemo::SerializeMetadataCommand(
                 MakeCreateBucketCommand("bucket-c", "create-bucket-4")));
     EXPECT_FALSE(duplicate_create.Ok);
     EXPECT_EQ(duplicate_create.message, "state conflict: bucket already exists");
     EXPECT_EQ(machine.LastAppliedIndex(), 20U);
 
-    const raftdemo::ApplyResult missing_delete = machine.Apply(
+    const raftdemo::ApplyResult missing_delete = raftdemo::test::ApplyCommandPayload(machine, 
         22, raftdemo::SerializeMetadataCommand(
                 MakeDeleteBucketCommand("bucket-missing", "delete-bucket-2")));
     EXPECT_FALSE(missing_delete.Ok);
@@ -169,7 +168,7 @@ TEST(MetadataStateMachineTest, RepeatedOrUnsupportedBucketCommandsReturnExplicit
         std::nullopt};
 
     const raftdemo::ApplyResult invalid_apply =
-        machine.Apply(23, raftdemo::SerializeMetadataCommand(invalid));
+        raftdemo::test::ApplyCommandPayload(machine, 23, raftdemo::SerializeMetadataCommand(invalid));
     EXPECT_FALSE(invalid_apply.Ok);
     EXPECT_EQ(invalid_apply.message,
               "invalid metadata command: delete_object command missing object_id");
@@ -179,7 +178,7 @@ TEST(MetadataStateMachineTest, RepeatedOrUnsupportedBucketCommandsReturnExplicit
 TEST(MetadataStateMachineTest, EmptyRequestIdReturnsExplicitErrorAndIsNotRecorded)
 {
     raftdemo::MetadataStateMachine machine;
-    const raftdemo::ApplyResult apply = machine.Apply(
+    const raftdemo::ApplyResult apply = raftdemo::test::ApplyCommandPayload(machine, 
         24, raftdemo::SerializeMetadataCommand(
                 MakeCreateBucketCommand("bucket-empty", "")));
 
@@ -217,7 +216,7 @@ TEST(MetadataStateMachineTest, CreateObjectApplyCreatesPendingRecordAndKeepsInde
     EXPECT_EQ(object->object_key, "object/a");
     EXPECT_EQ(object->object_id, "obj-1");
     EXPECT_EQ(object->version, 1U);
-    EXPECT_EQ(object->size, 64U);
+    EXPECT_EQ(object->size, 512U);
     EXPECT_TRUE(object->IsPending());
 
     const std::optional<std::string> indexed_id =
@@ -229,25 +228,25 @@ TEST(MetadataStateMachineTest, CreateObjectApplyRejectsMissingOrDeletedBucketAnd
 {
     raftdemo::MetadataStateMachine machine;
 
-    const raftdemo::ApplyResult missing_bucket = machine.Apply(
+    const raftdemo::ApplyResult missing_bucket = raftdemo::test::ApplyCommandPayload(machine, 
         40, raftdemo::SerializeMetadataCommand(
                 MakeCreateObjectCommand("bucket-missing", "object/a", "obj-2", "create-object-2")));
     EXPECT_FALSE(missing_bucket.Ok);
     EXPECT_EQ(missing_bucket.message, "not found: bucket does not exist");
     EXPECT_EQ(machine.LastAppliedIndex(), 0U);
 
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            41,
                            raftdemo::SerializeMetadataCommand(
                                MakeCreateBucketCommand("bucket-e", "create-bucket-6")))
                     .Ok);
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            42,
                            raftdemo::SerializeMetadataCommand(
                                MakeDeleteBucketCommand("bucket-e", "delete-bucket-3")))
                     .Ok);
 
-    const raftdemo::ApplyResult deleted_bucket = machine.Apply(
+    const raftdemo::ApplyResult deleted_bucket = raftdemo::test::ApplyCommandPayload(machine, 
         43, raftdemo::SerializeMetadataCommand(
                 MakeCreateObjectCommand("bucket-e", "object/a", "obj-3", "create-object-3")));
     EXPECT_FALSE(deleted_bucket.Ok);
@@ -255,19 +254,19 @@ TEST(MetadataStateMachineTest, CreateObjectApplyRejectsMissingOrDeletedBucketAnd
     EXPECT_EQ(machine.LastAppliedIndex(), 42U);
 
     raftdemo::MetadataStateMachine conflict_machine;
-    EXPECT_TRUE(conflict_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(conflict_machine, 
                                    50,
                                    raftdemo::SerializeMetadataCommand(
                                        MakeCreateBucketCommand("bucket-f", "create-bucket-7")))
                     .Ok);
-    EXPECT_TRUE(conflict_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(conflict_machine, 
                                    51,
                                    raftdemo::SerializeMetadataCommand(
                                        MakeCreateObjectCommand("bucket-f", "object/a", "obj-4",
                                                                "create-object-4")))
                     .Ok);
 
-    const raftdemo::ApplyResult duplicate_object = conflict_machine.Apply(
+    const raftdemo::ApplyResult duplicate_object = raftdemo::test::ApplyCommandPayload(conflict_machine, 
         52, raftdemo::SerializeMetadataCommand(
                 MakeCreateObjectCommand("bucket-f", "object/a", "obj-5", "create-object-5")));
     EXPECT_FALSE(duplicate_object.Ok);
@@ -311,40 +310,40 @@ TEST(MetadataStateMachineTest, CommitObjectApplyPromotesPendingObjectAndPersists
     ASSERT_TRUE(object->commit_time.has_value());
     EXPECT_EQ(*object->commit_time, 1710000005U);
     ASSERT_EQ(object->chunks.size(), 2U);
-    EXPECT_EQ(object->chunks[0].chunk_id, "chunk-a");
-    EXPECT_EQ(object->chunks[1].chunk_id, "chunk-b");
+    EXPECT_EQ(object->chunks[0].chunk_id, "obj-6~1~0");
+    EXPECT_EQ(object->chunks[1].chunk_id, "obj-6~1~1");
 
     const std::optional<std::vector<raftdemo::ChunkRef>> indexed_chunks =
         machine.FindChunkRefs("bucket-g", "object/a");
     ASSERT_TRUE(indexed_chunks.has_value());
     ASSERT_EQ(indexed_chunks->size(), 2U);
-    EXPECT_EQ((*indexed_chunks)[0].chunk_id, "chunk-a");
-    EXPECT_EQ((*indexed_chunks)[1].chunk_id, "chunk-b");
+    EXPECT_EQ((*indexed_chunks)[0].chunk_id, "obj-6~1~0");
+    EXPECT_EQ((*indexed_chunks)[1].chunk_id, "obj-6~1~1");
 }
 
 TEST(MetadataStateMachineTest, CommitObjectApplyRejectsMissingBucketObjectIdAndStateConflicts)
 {
     raftdemo::MetadataStateMachine machine;
 
-    const raftdemo::ApplyResult missing_bucket = machine.Apply(
+    const raftdemo::ApplyResult missing_bucket = raftdemo::test::ApplyCommandPayload(machine, 
         70, raftdemo::SerializeMetadataCommand(
                 MakeCommitObjectCommand("bucket-missing", "object/a", "obj-7", "commit-object-2")));
     EXPECT_FALSE(missing_bucket.Ok);
     EXPECT_EQ(missing_bucket.message, "not found: bucket does not exist");
     EXPECT_EQ(machine.LastAppliedIndex(), 0U);
 
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            71,
                            raftdemo::SerializeMetadataCommand(
                                MakeCreateBucketCommand("bucket-h", "create-bucket-9")))
                     .Ok);
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            72,
                            raftdemo::SerializeMetadataCommand(
                                MakeDeleteBucketCommand("bucket-h", "delete-bucket-4")))
                     .Ok);
 
-    const raftdemo::ApplyResult deleted_bucket = machine.Apply(
+    const raftdemo::ApplyResult deleted_bucket = raftdemo::test::ApplyCommandPayload(machine, 
         73, raftdemo::SerializeMetadataCommand(
                 MakeCommitObjectCommand("bucket-h", "object/a", "obj-8", "commit-object-3")));
     EXPECT_FALSE(deleted_bucket.Ok);
@@ -352,13 +351,13 @@ TEST(MetadataStateMachineTest, CommitObjectApplyRejectsMissingBucketObjectIdAndS
     EXPECT_EQ(machine.LastAppliedIndex(), 72U);
 
     raftdemo::MetadataStateMachine missing_object_machine;
-    EXPECT_TRUE(missing_object_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(missing_object_machine, 
                                    80,
                                    raftdemo::SerializeMetadataCommand(
                                        MakeCreateBucketCommand("bucket-i", "create-bucket-10")))
                     .Ok);
 
-    const raftdemo::ApplyResult missing_object = missing_object_machine.Apply(
+    const raftdemo::ApplyResult missing_object = raftdemo::test::ApplyCommandPayload(missing_object_machine, 
         81, raftdemo::SerializeMetadataCommand(
                 MakeCommitObjectCommand("bucket-i", "object/a", "obj-9", "commit-object-4")));
     EXPECT_FALSE(missing_object.Ok);
@@ -366,19 +365,19 @@ TEST(MetadataStateMachineTest, CommitObjectApplyRejectsMissingBucketObjectIdAndS
     EXPECT_EQ(missing_object_machine.LastAppliedIndex(), 80U);
 
     raftdemo::MetadataStateMachine mismatch_machine;
-    EXPECT_TRUE(mismatch_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(mismatch_machine, 
                                    90,
                                    raftdemo::SerializeMetadataCommand(
                                        MakeCreateBucketCommand("bucket-j", "create-bucket-11")))
                     .Ok);
-    EXPECT_TRUE(mismatch_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(mismatch_machine, 
                                    91,
                                    raftdemo::SerializeMetadataCommand(
                                        MakeCreateObjectCommand("bucket-j", "object/a", "obj-10",
                                                                "create-object-7")))
                     .Ok);
 
-    const raftdemo::ApplyResult object_id_mismatch = mismatch_machine.Apply(
+    const raftdemo::ApplyResult object_id_mismatch = raftdemo::test::ApplyCommandPayload(mismatch_machine, 
         92, raftdemo::SerializeMetadataCommand(
                 MakeCommitObjectCommand("bucket-j", "object/a", "obj-11", "commit-object-5")));
     EXPECT_FALSE(object_id_mismatch.Ok);
@@ -386,25 +385,25 @@ TEST(MetadataStateMachineTest, CommitObjectApplyRejectsMissingBucketObjectIdAndS
     EXPECT_EQ(mismatch_machine.LastAppliedIndex(), 91U);
 
     raftdemo::MetadataStateMachine committed_machine;
-    EXPECT_TRUE(committed_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(committed_machine, 
                                     100,
                                     raftdemo::SerializeMetadataCommand(
                                         MakeCreateBucketCommand("bucket-k", "create-bucket-12")))
                     .Ok);
-    EXPECT_TRUE(committed_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(committed_machine, 
                                     101,
                                     raftdemo::SerializeMetadataCommand(
                                         MakeCreateObjectCommand("bucket-k", "object/a", "obj-12",
                                                                 "create-object-8")))
                     .Ok);
-    EXPECT_TRUE(committed_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(committed_machine, 
                                     102,
                                     raftdemo::SerializeMetadataCommand(
                                         MakeCommitObjectCommand("bucket-k", "object/a", "obj-12",
                                                                 "commit-object-6")))
                     .Ok);
 
-    const raftdemo::ApplyResult already_committed = committed_machine.Apply(
+    const raftdemo::ApplyResult already_committed = raftdemo::test::ApplyCommandPayload(committed_machine, 
         103, raftdemo::SerializeMetadataCommand(
                  MakeCommitObjectCommand("bucket-k", "object/a", "obj-12", "commit-object-7")));
     EXPECT_FALSE(already_committed.Ok);
@@ -464,25 +463,25 @@ TEST(MetadataStateMachineTest, AbortObjectApplyRejectsMissingBucketObjectIdAndSt
 {
     raftdemo::MetadataStateMachine machine;
 
-    const raftdemo::ApplyResult missing_bucket = machine.Apply(
+    const raftdemo::ApplyResult missing_bucket = raftdemo::test::ApplyCommandPayload(machine, 
         120, raftdemo::SerializeMetadataCommand(
                  MakeAbortObjectCommand("bucket-missing", "object/a", "obj-14", "abort-object-2")));
     EXPECT_FALSE(missing_bucket.Ok);
     EXPECT_EQ(missing_bucket.message, "not found: bucket does not exist");
     EXPECT_EQ(machine.LastAppliedIndex(), 0U);
 
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            121,
                            raftdemo::SerializeMetadataCommand(
                                MakeCreateBucketCommand("bucket-m", "create-bucket-14")))
                     .Ok);
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            122,
                            raftdemo::SerializeMetadataCommand(
                                MakeDeleteBucketCommand("bucket-m", "delete-bucket-5")))
                     .Ok);
 
-    const raftdemo::ApplyResult deleted_bucket = machine.Apply(
+    const raftdemo::ApplyResult deleted_bucket = raftdemo::test::ApplyCommandPayload(machine, 
         123, raftdemo::SerializeMetadataCommand(
                  MakeAbortObjectCommand("bucket-m", "object/a", "obj-15", "abort-object-3")));
     EXPECT_FALSE(deleted_bucket.Ok);
@@ -490,13 +489,13 @@ TEST(MetadataStateMachineTest, AbortObjectApplyRejectsMissingBucketObjectIdAndSt
     EXPECT_EQ(machine.LastAppliedIndex(), 122U);
 
     raftdemo::MetadataStateMachine missing_object_machine;
-    EXPECT_TRUE(missing_object_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(missing_object_machine, 
                                    130,
                                    raftdemo::SerializeMetadataCommand(
                                        MakeCreateBucketCommand("bucket-n", "create-bucket-15")))
                     .Ok);
 
-    const raftdemo::ApplyResult missing_object = missing_object_machine.Apply(
+    const raftdemo::ApplyResult missing_object = raftdemo::test::ApplyCommandPayload(missing_object_machine, 
         131, raftdemo::SerializeMetadataCommand(
                  MakeAbortObjectCommand("bucket-n", "object/a", "obj-16", "abort-object-4")));
     EXPECT_FALSE(missing_object.Ok);
@@ -504,19 +503,19 @@ TEST(MetadataStateMachineTest, AbortObjectApplyRejectsMissingBucketObjectIdAndSt
     EXPECT_EQ(missing_object_machine.LastAppliedIndex(), 130U);
 
     raftdemo::MetadataStateMachine mismatch_machine;
-    EXPECT_TRUE(mismatch_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(mismatch_machine, 
                                    140,
                                    raftdemo::SerializeMetadataCommand(
                                        MakeCreateBucketCommand("bucket-o", "create-bucket-16")))
                     .Ok);
-    EXPECT_TRUE(mismatch_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(mismatch_machine, 
                                    141,
                                    raftdemo::SerializeMetadataCommand(
                                        MakeCreateObjectCommand("bucket-o", "object/a", "obj-17",
                                                                "create-object-10")))
                     .Ok);
 
-    const raftdemo::ApplyResult object_id_mismatch = mismatch_machine.Apply(
+    const raftdemo::ApplyResult object_id_mismatch = raftdemo::test::ApplyCommandPayload(mismatch_machine, 
         142, raftdemo::SerializeMetadataCommand(
                  MakeAbortObjectCommand("bucket-o", "object/a", "obj-18", "abort-object-5")));
     EXPECT_FALSE(object_id_mismatch.Ok);
@@ -524,25 +523,25 @@ TEST(MetadataStateMachineTest, AbortObjectApplyRejectsMissingBucketObjectIdAndSt
     EXPECT_EQ(mismatch_machine.LastAppliedIndex(), 141U);
 
     raftdemo::MetadataStateMachine committed_machine;
-    EXPECT_TRUE(committed_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(committed_machine, 
                                     150,
                                     raftdemo::SerializeMetadataCommand(
                                         MakeCreateBucketCommand("bucket-p", "create-bucket-17")))
                     .Ok);
-    EXPECT_TRUE(committed_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(committed_machine, 
                                     151,
                                     raftdemo::SerializeMetadataCommand(
                                         MakeCreateObjectCommand("bucket-p", "object/a", "obj-19",
                                                                 "create-object-11")))
                     .Ok);
-    EXPECT_TRUE(committed_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(committed_machine, 
                                     152,
                                     raftdemo::SerializeMetadataCommand(
                                         MakeCommitObjectCommand("bucket-p", "object/a", "obj-19",
                                                                 "commit-object-8")))
                     .Ok);
 
-    const raftdemo::ApplyResult committed_abort = committed_machine.Apply(
+    const raftdemo::ApplyResult committed_abort = raftdemo::test::ApplyCommandPayload(committed_machine, 
         153, raftdemo::SerializeMetadataCommand(
                  MakeAbortObjectCommand("bucket-p", "object/a", "obj-19", "abort-object-6")));
     EXPECT_FALSE(committed_abort.Ok);
@@ -550,25 +549,25 @@ TEST(MetadataStateMachineTest, AbortObjectApplyRejectsMissingBucketObjectIdAndSt
     EXPECT_EQ(committed_machine.LastAppliedIndex(), 152U);
 
     raftdemo::MetadataStateMachine aborted_machine;
-    EXPECT_TRUE(aborted_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(aborted_machine, 
                                   160,
                                   raftdemo::SerializeMetadataCommand(
                                       MakeCreateBucketCommand("bucket-q", "create-bucket-18")))
                     .Ok);
-    EXPECT_TRUE(aborted_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(aborted_machine, 
                                   161,
                                   raftdemo::SerializeMetadataCommand(
                                       MakeCreateObjectCommand("bucket-q", "object/a", "obj-20",
                                                               "create-object-12")))
                     .Ok);
-    EXPECT_TRUE(aborted_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(aborted_machine, 
                                   162,
                                   raftdemo::SerializeMetadataCommand(
                                       MakeAbortObjectCommand("bucket-q", "object/a", "obj-20",
                                                              "abort-object-7")))
                     .Ok);
 
-    const raftdemo::ApplyResult already_aborted = aborted_machine.Apply(
+    const raftdemo::ApplyResult already_aborted = raftdemo::test::ApplyCommandPayload(aborted_machine, 
         163, raftdemo::SerializeMetadataCommand(
                  MakeAbortObjectCommand("bucket-q", "object/a", "obj-20", "abort-object-8")));
     EXPECT_FALSE(already_aborted.Ok);
@@ -634,25 +633,25 @@ TEST(MetadataStateMachineTest, DeleteObjectApplyRejectsMissingBucketObjectIdAndS
 {
     raftdemo::MetadataStateMachine machine;
 
-    const raftdemo::ApplyResult missing_bucket = machine.Apply(
+    const raftdemo::ApplyResult missing_bucket = raftdemo::test::ApplyCommandPayload(machine, 
         180, raftdemo::SerializeMetadataCommand(
                  MakeDeleteObjectCommand("bucket-missing", "object/a", "obj-22", "delete-object-2")));
     EXPECT_FALSE(missing_bucket.Ok);
     EXPECT_EQ(missing_bucket.message, "not found: bucket does not exist");
     EXPECT_EQ(machine.LastAppliedIndex(), 0U);
 
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            181,
                            raftdemo::SerializeMetadataCommand(
                                MakeCreateBucketCommand("bucket-s", "create-bucket-20")))
                     .Ok);
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            182,
                            raftdemo::SerializeMetadataCommand(
                                MakeDeleteBucketCommand("bucket-s", "delete-bucket-6")))
                     .Ok);
 
-    const raftdemo::ApplyResult deleted_bucket = machine.Apply(
+    const raftdemo::ApplyResult deleted_bucket = raftdemo::test::ApplyCommandPayload(machine, 
         183, raftdemo::SerializeMetadataCommand(
                  MakeDeleteObjectCommand("bucket-s", "object/a", "obj-23", "delete-object-3")));
     EXPECT_FALSE(deleted_bucket.Ok);
@@ -660,13 +659,13 @@ TEST(MetadataStateMachineTest, DeleteObjectApplyRejectsMissingBucketObjectIdAndS
     EXPECT_EQ(machine.LastAppliedIndex(), 182U);
 
     raftdemo::MetadataStateMachine missing_object_machine;
-    EXPECT_TRUE(missing_object_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(missing_object_machine, 
                                    190,
                                    raftdemo::SerializeMetadataCommand(
                                        MakeCreateBucketCommand("bucket-t", "create-bucket-21")))
                     .Ok);
 
-    const raftdemo::ApplyResult missing_object = missing_object_machine.Apply(
+    const raftdemo::ApplyResult missing_object = raftdemo::test::ApplyCommandPayload(missing_object_machine, 
         191, raftdemo::SerializeMetadataCommand(
                  MakeDeleteObjectCommand("bucket-t", "object/a", "obj-24", "delete-object-4")));
     EXPECT_FALSE(missing_object.Ok);
@@ -674,25 +673,25 @@ TEST(MetadataStateMachineTest, DeleteObjectApplyRejectsMissingBucketObjectIdAndS
     EXPECT_EQ(missing_object_machine.LastAppliedIndex(), 190U);
 
     raftdemo::MetadataStateMachine mismatch_machine;
-    EXPECT_TRUE(mismatch_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(mismatch_machine, 
                                    200,
                                    raftdemo::SerializeMetadataCommand(
                                        MakeCreateBucketCommand("bucket-u", "create-bucket-22")))
                     .Ok);
-    EXPECT_TRUE(mismatch_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(mismatch_machine, 
                                    201,
                                    raftdemo::SerializeMetadataCommand(
                                        MakeCreateObjectCommand("bucket-u", "object/a", "obj-25",
                                                                "create-object-14")))
                     .Ok);
-    EXPECT_TRUE(mismatch_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(mismatch_machine, 
                                    202,
                                    raftdemo::SerializeMetadataCommand(
                                        MakeCommitObjectCommand("bucket-u", "object/a", "obj-25",
                                                                "commit-object-10")))
                     .Ok);
 
-    const raftdemo::ApplyResult object_id_mismatch = mismatch_machine.Apply(
+    const raftdemo::ApplyResult object_id_mismatch = raftdemo::test::ApplyCommandPayload(mismatch_machine, 
         203, raftdemo::SerializeMetadataCommand(
                  MakeDeleteObjectCommand("bucket-u", "object/a", "obj-26", "delete-object-5")));
     EXPECT_FALSE(object_id_mismatch.Ok);
@@ -700,19 +699,19 @@ TEST(MetadataStateMachineTest, DeleteObjectApplyRejectsMissingBucketObjectIdAndS
     EXPECT_EQ(mismatch_machine.LastAppliedIndex(), 202U);
 
     raftdemo::MetadataStateMachine pending_machine;
-    EXPECT_TRUE(pending_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(pending_machine, 
                                   210,
                                   raftdemo::SerializeMetadataCommand(
                                       MakeCreateBucketCommand("bucket-v", "create-bucket-23")))
                     .Ok);
-    EXPECT_TRUE(pending_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(pending_machine, 
                                   211,
                                   raftdemo::SerializeMetadataCommand(
                                       MakeCreateObjectCommand("bucket-v", "object/a", "obj-27",
                                                               "create-object-15")))
                     .Ok);
 
-    const raftdemo::ApplyResult pending_delete = pending_machine.Apply(
+    const raftdemo::ApplyResult pending_delete = raftdemo::test::ApplyCommandPayload(pending_machine, 
         212, raftdemo::SerializeMetadataCommand(
                  MakeDeleteObjectCommand("bucket-v", "object/a", "obj-27", "delete-object-6")));
     EXPECT_FALSE(pending_delete.Ok);
@@ -720,31 +719,31 @@ TEST(MetadataStateMachineTest, DeleteObjectApplyRejectsMissingBucketObjectIdAndS
     EXPECT_EQ(pending_machine.LastAppliedIndex(), 211U);
 
     raftdemo::MetadataStateMachine deleted_machine;
-    EXPECT_TRUE(deleted_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(deleted_machine, 
                                   220,
                                   raftdemo::SerializeMetadataCommand(
                                       MakeCreateBucketCommand("bucket-w", "create-bucket-24")))
                     .Ok);
-    EXPECT_TRUE(deleted_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(deleted_machine, 
                                   221,
                                   raftdemo::SerializeMetadataCommand(
                                       MakeCreateObjectCommand("bucket-w", "object/a", "obj-28",
                                                               "create-object-16")))
                     .Ok);
-    EXPECT_TRUE(deleted_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(deleted_machine, 
                                   222,
                                   raftdemo::SerializeMetadataCommand(
                                       MakeCommitObjectCommand("bucket-w", "object/a", "obj-28",
                                                               "commit-object-11")))
                     .Ok);
-    EXPECT_TRUE(deleted_machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(deleted_machine, 
                                   223,
                                   raftdemo::SerializeMetadataCommand(
                                       MakeDeleteObjectCommand("bucket-w", "object/a", "obj-28",
                                                               "delete-object-7")))
                     .Ok);
 
-    const raftdemo::ApplyResult already_deleted = deleted_machine.Apply(
+    const raftdemo::ApplyResult already_deleted = raftdemo::test::ApplyCommandPayload(deleted_machine, 
         224, raftdemo::SerializeMetadataCommand(
                  MakeDeleteObjectCommand("bucket-w", "object/a", "obj-28", "delete-object-8")));
     EXPECT_FALSE(already_deleted.Ok);

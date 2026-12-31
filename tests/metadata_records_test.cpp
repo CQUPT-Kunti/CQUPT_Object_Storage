@@ -27,17 +27,16 @@ TEST(MetadataRecordTypesTest, ChunkRefOnlyCarriesReferenceMetadata)
     chunk.chunk_id = "chunk-0001";
     chunk.offset = 4096;
     chunk.size = 8192;
-    chunk.replica_nodes = {"node-a", "node-b", "node-c"};
+    chunk.pg_id = 3U;
     chunk.checksum = "sha256:chunk-0001";
 
     EXPECT_EQ(chunk.chunk_id, "chunk-0001");
     EXPECT_EQ(chunk.offset, 4096U);
     EXPECT_EQ(chunk.size, 8192U);
-    ASSERT_EQ(chunk.replica_nodes.size(), 3U);
-    EXPECT_EQ(chunk.replica_nodes[0], "node-a");
-    EXPECT_EQ(chunk.replica_nodes[2], "node-c");
+    ASSERT_TRUE(chunk.pg_id.has_value());
+    EXPECT_EQ(*chunk.pg_id, 3U);
     EXPECT_EQ(chunk.checksum, "sha256:chunk-0001");
-    EXPECT_TRUE(chunk.HasReplicaNodes());
+    EXPECT_TRUE(chunk.HasPgId());
 }
 
 TEST(MetadataRecordTypesTest, BucketAndObjectRecordsCaptureLifecycleFields)
@@ -57,8 +56,8 @@ TEST(MetadataRecordTypesTest, BucketAndObjectRecordsCaptureLifecycleFields)
     object.create_time = 1710000001;
     object.commit_time = 1710000010;
     object.chunks = {
-        raftdemo::ChunkRef{"chunk-1", 0, 32768, {"node-a", "node-b"}, "sha256:c1"},
-        raftdemo::ChunkRef{"chunk-2", 32768, 32768, {"node-b", "node-c"}, "sha256:c2"}};
+        raftdemo::ChunkRef{"chunk-1", 0, 32768, 1U, "sha256:c1"},
+        raftdemo::ChunkRef{"chunk-2", 32768, 32768, 2U, "sha256:c2"}};
 
     EXPECT_TRUE(bucket.IsActive());
     EXPECT_FALSE(bucket.delete_time.has_value());

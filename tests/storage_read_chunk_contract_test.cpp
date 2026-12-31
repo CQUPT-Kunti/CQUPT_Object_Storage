@@ -22,7 +22,6 @@
 #include "store/io/durable_file.h"
 #include "support/metadata_test_utils.h"
 #include "support/store_test_utils.h"
-#include "support/storage_upload_test_utils.h"
 
 namespace
 {
@@ -488,7 +487,7 @@ namespace
         ASSERT_TRUE(raftdemo::test::ApplyMetadataCommand(
                         machine,
                         index++,
-                        storedemo::test::MakeCreateObjectCommandWithSizeVersion(
+                        raftdemo::test::MakeCreateObjectCommandWithSizeVersion(
                             "bucket-t041",
                             "objects/test_file.deb",
                             identity.object_id,

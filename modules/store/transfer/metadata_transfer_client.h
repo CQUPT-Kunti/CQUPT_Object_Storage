@@ -1,7 +1,7 @@
 #pragma once
 
 #include "raft/metadata_app/metadata_records.h"
-#include "store/transfer/object_transfer.h"
+#include "store/transfer/transfer_types.h"
 
 #include <chrono>
 #include <cstdint>
@@ -164,8 +164,6 @@ namespace storedemo
         std::string object_id;
         TransferObjectChecksumFacts expected_object_checksum;
         std::uint64_t chunk_size{0};
-        std::uint32_t desired_replica_count{0};
-        std::uint32_t minimum_successful_writes{0};
         std::uint64_t client_time_unix_ms{0};
     };
 

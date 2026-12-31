@@ -50,6 +50,10 @@ namespace raftdemo
         std::string etag;
         std::vector<ChunkRef> chunks;
         std::optional<uint64_t> commit_time;
+        std::optional<uint32_t> manifest_version;
+        std::optional<uint64_t> chunk_size;
+        std::optional<uint32_t> hash_version;
+        std::optional<uint64_t> map_epoch;
 
         bool HasChunks() const
         {

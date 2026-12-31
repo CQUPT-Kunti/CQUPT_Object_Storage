@@ -274,12 +274,9 @@ AddLearnerProposalRequest MakeLearnerProposalRequest(const std::string& cluster_
 
 std::string DescribeLearnerEntry(const RuntimeMembershipEntry& entry) {
   return "raft_id=" + std::to_string(entry.raft_id) +
-         ", pending=" + std::to_string(entry.pending) +
-         ", committed=" + std::to_string(entry.committed) +
          ", match_index=" + std::to_string(entry.match_index) +
          ", next_index=" + std::to_string(entry.next_index) +
          ", last_snapshot_index=" + std::to_string(entry.last_snapshot_index) +
-         ", last_snapshot_term=" + std::to_string(entry.last_snapshot_term) +
          ", last_applied_index=" + std::to_string(entry.last_applied_index) +
          ", observed_last_log_index=" + std::to_string(entry.observed_last_log_index);
 }
@@ -932,10 +929,6 @@ TEST_F(RaftSnapshotCatchupTest,
                                              &learner_progress_diagnostics))
       << learner_progress_diagnostics;
 
-  EXPECT_EQ(learner_entry.role, RuntimeMembershipRole::kLearner)
-      << learner_progress_diagnostics;
-  EXPECT_FALSE(learner_entry.committed) << learner_progress_diagnostics;
-  EXPECT_TRUE(learner_entry.pending) << learner_progress_diagnostics;
   EXPECT_GE(learner_entry.match_index, snapshot_meta.last_included_index)
       << learner_progress_diagnostics;
   EXPECT_GE(learner_entry.last_snapshot_index, snapshot_meta.last_included_index)

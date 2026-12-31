@@ -1,6 +1,7 @@
 #include <grpcpp/create_channel.h>
 #include <grpcpp/grpcpp.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -385,9 +386,21 @@ namespace
     return "etag-" + args.object_id;
   }
 
+  std::string PlaceholderSha256Hex(const std::uint64_t index)
+  {
+    const std::string digits = std::to_string(index);
+    std::string out(64U - std::min<std::size_t>(64U, digits.size()), '0');
+    out += digits.substr(0, 64U);
+    return out;
+  }
+
   std::vector<raft::ChunkRef> BuildChunkRefs(const ParsedArgs &args)
   {
     std::vector<raft::ChunkRef> chunks;
+    if (args.size == 0)
+    {
+      return chunks;
+    }
     const std::uint64_t chunk_count = ComputeChunkCount(args.size, args.chunk_size);
     chunks.reserve(static_cast<std::size_t>(chunk_count));
 
@@ -396,12 +409,12 @@ namespace
       const std::uint64_t offset = i * args.chunk_size;
       const std::uint64_t remaining = args.size - offset;
       raft::ChunkRef chunk;
-      chunk.set_chunk_id(args.object_id + "-chunk-" + std::to_string(i));
+      chunk.set_chunk_id(args.object_id + "~" + std::to_string(args.version) +
+                         "~" + std::to_string(i));
       chunk.set_offset(offset);
       chunk.set_size(remaining < args.chunk_size ? remaining : args.chunk_size);
-      chunk.add_replica_nodes("node-" + std::to_string((i % 3) + 1));
-      chunk.add_replica_nodes("node-" + std::to_string(((i + 1) % 3) + 1));
-      chunk.set_checksum("checksum-" + std::to_string(i));
+      chunk.set_pg_id(0);
+      chunk.set_checksum(PlaceholderSha256Hex(i));
       chunks.push_back(std::move(chunk));
     }
 
@@ -483,7 +496,7 @@ namespace
                 << " chunk_id=" << chunk.chunk_id()
                 << " offset=" << chunk.offset()
                 << " size=" << chunk.size()
-                << " replicas=" << chunk.replica_nodes_size()
+                << " pg_id=" << (chunk.has_pg_id() ? std::to_string(chunk.pg_id()) : std::string("-"))
                 << " checksum=" << chunk.checksum()
                 << '\n';
     }
@@ -585,6 +598,10 @@ namespace
     request.set_size(args.size);
     request.set_etag(EffectiveEtag(args));
     request.set_client_time_unix_ms(EffectiveClientTime(args));
+    request.set_manifest_version(1);
+    request.set_chunk_size(args.chunk_size);
+    request.set_hash_version(1);
+    request.set_map_epoch(1);
     for (auto &chunk : BuildChunkRefs(args))
     {
       request.add_chunks()->Swap(&chunk);

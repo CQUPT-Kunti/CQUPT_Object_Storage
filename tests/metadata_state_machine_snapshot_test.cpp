@@ -28,8 +28,8 @@ namespace
     using raftdemo::test::MakeSnapshotPath;
     using raftdemo::test::WritePod;
 
-    constexpr std::uint32_t kMetadataStateMachineSnapshotMagicV2 = 0x4D445332U; // "MDS2"
-    constexpr std::uint32_t kMetadataStateMachineSnapshotVersionV2 = 2U;
+    constexpr std::uint32_t kMetadataStateMachineSnapshotMagic = 0x4D445332U; // "MDS2"
+    constexpr std::uint32_t kMetadataStateMachineSnapshotVersion = 3U;
 
     template <typename T>
     T ReadPodOrFail(std::ifstream &in)
@@ -103,17 +103,17 @@ TEST(MetadataStateMachineTest, SnapshotRoundTripRestoresStateIndexesAndIdempoten
         MakeDeleteObjectCommand("bucket-snap-live", "deleted", "obj-snap-deleted",
                                 "snap-delete-deleted"));
 
-    EXPECT_TRUE(machine.Apply(340, create_bucket_live).Ok);
-    EXPECT_TRUE(machine.Apply(341, create_bucket_deleted).Ok);
-    EXPECT_TRUE(machine.Apply(342, delete_bucket).Ok);
-    EXPECT_TRUE(machine.Apply(343, create_pending).Ok);
-    EXPECT_TRUE(machine.Apply(344, create_committed).Ok);
-    EXPECT_TRUE(machine.Apply(345, commit_committed).Ok);
-    EXPECT_TRUE(machine.Apply(346, create_aborted).Ok);
-    EXPECT_TRUE(machine.Apply(347, abort_aborted).Ok);
-    EXPECT_TRUE(machine.Apply(348, create_deleted).Ok);
-    EXPECT_TRUE(machine.Apply(349, commit_deleted).Ok);
-    EXPECT_TRUE(machine.Apply(350, delete_deleted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 340, create_bucket_live).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 341, create_bucket_deleted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 342, delete_bucket).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 343, create_pending).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 344, create_committed).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 345, commit_committed).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 346, create_aborted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 347, abort_aborted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 348, create_deleted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 349, commit_deleted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 350, delete_deleted).Ok);
 
     const std::filesystem::path snapshot_path = MakeSnapshotPath("metadata-roundtrip.snapshot");
     std::error_code ec;
@@ -142,8 +142,8 @@ TEST(MetadataStateMachineTest, SnapshotRoundTripRestoresStateIndexesAndIdempoten
     const auto restored_chunks = restored.FindChunkRefs("bucket-snap-live", "committed");
     ASSERT_TRUE(restored_chunks.has_value());
     ASSERT_EQ(restored_chunks->size(), 2U);
-    EXPECT_EQ((*restored_chunks)[0].chunk_id, "chunk-a");
-    EXPECT_EQ((*restored_chunks)[1].chunk_id, "chunk-b");
+    EXPECT_EQ((*restored_chunks)[0].chunk_id, "obj-snap-committed~1~0");
+    EXPECT_EQ((*restored_chunks)[1].chunk_id, "obj-snap-committed~1~1");
 
     const auto restored_index =
         restored.FindIndexedObjectId("bucket-snap-live", "committed");
@@ -184,12 +184,12 @@ TEST(MetadataStateMachineTest, SnapshotRoundTripRestoresStateIndexesAndIdempoten
     ASSERT_EQ(prefixed.records.size(), 1U);
     EXPECT_EQ(prefixed.records[0].object_key, "committed");
 
-    EXPECT_TRUE(restored.Apply(351, create_bucket_live).Ok);
-    EXPECT_TRUE(restored.Apply(352, delete_bucket).Ok);
-    EXPECT_TRUE(restored.Apply(353, create_pending).Ok);
-    EXPECT_TRUE(restored.Apply(354, commit_committed).Ok);
-    EXPECT_TRUE(restored.Apply(355, abort_aborted).Ok);
-    EXPECT_TRUE(restored.Apply(356, delete_deleted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(restored, 351, create_bucket_live).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(restored, 352, delete_bucket).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(restored, 353, create_pending).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(restored, 354, commit_committed).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(restored, 355, abort_aborted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(restored, 356, delete_deleted).Ok);
     EXPECT_EQ(restored.LastAppliedIndex(), 350U);
     EXPECT_EQ(restored.RequestCount(), 11U);
     EXPECT_EQ(restored.TombstoneCount(), 2U);
@@ -223,14 +223,14 @@ TEST(MetadataStateMachineTest, SnapshotLoadThenReplayRestoresFinalStateAndBounda
     const std::string delete_bucket_deleted = raftdemo::SerializeMetadataCommand(
         MakeDeleteBucketCommand("bucket-replay-gone", "replay-delete-bucket-gone"));
 
-    EXPECT_TRUE(machine.Apply(380, create_bucket_live).Ok);
-    EXPECT_TRUE(machine.Apply(381, create_object_committed).Ok);
-    EXPECT_TRUE(machine.Apply(382, commit_object_committed).Ok);
-    EXPECT_TRUE(machine.Apply(383, create_object_deleted).Ok);
-    EXPECT_TRUE(machine.Apply(384, commit_object_deleted).Ok);
-    EXPECT_TRUE(machine.Apply(385, delete_object_deleted).Ok);
-    EXPECT_TRUE(machine.Apply(386, create_bucket_deleted).Ok);
-    EXPECT_TRUE(machine.Apply(387, delete_bucket_deleted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 380, create_bucket_live).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 381, create_object_committed).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 382, commit_object_committed).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 383, create_object_deleted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 384, commit_object_deleted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 385, delete_object_deleted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 386, create_bucket_deleted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 387, delete_bucket_deleted).Ok);
 
     const std::filesystem::path snapshot_path =
         MakeSnapshotPath("metadata-snapshot-replay.snapshot");
@@ -247,7 +247,7 @@ TEST(MetadataStateMachineTest, SnapshotLoadThenReplayRestoresFinalStateAndBounda
     EXPECT_EQ(restored.RequestCount(), 8U);
     EXPECT_EQ(restored.TombstoneCount(), 1U);
 
-    const raftdemo::ApplyResult old_replay = restored.Apply(385, delete_object_deleted);
+    const raftdemo::ApplyResult old_replay = raftdemo::test::ApplyCommandPayload(restored, 385, delete_object_deleted);
     EXPECT_TRUE(old_replay.Ok);
     EXPECT_EQ(old_replay.message, "idempotent replay");
     EXPECT_EQ(restored.LastAppliedIndex(), 387U);
@@ -267,17 +267,17 @@ TEST(MetadataStateMachineTest, SnapshotLoadThenReplayRestoresFinalStateAndBounda
         MakeAbortObjectCommand("bucket-replay-live", "replay-aborted", "obj-replay-aborted",
                                "replay-abort-replay-aborted"));
 
-    EXPECT_TRUE(restored.Apply(388, create_replay_committed).Ok);
-    EXPECT_TRUE(restored.Apply(389, commit_replay_committed).Ok);
-    EXPECT_TRUE(restored.Apply(390, create_replay_aborted).Ok);
-    EXPECT_TRUE(restored.Apply(391, abort_replay_aborted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(restored, 388, create_replay_committed).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(restored, 389, commit_replay_committed).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(restored, 390, create_replay_aborted).Ok);
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(restored, 391, abort_replay_aborted).Ok);
     EXPECT_EQ(restored.LastAppliedIndex(), 391U);
     EXPECT_EQ(restored.LastAppliedTerm(), 0U);
     EXPECT_EQ(restored.RequestCount(), 12U);
     EXPECT_EQ(restored.TombstoneCount(), 2U);
 
     const raftdemo::ApplyResult replay_commit_duplicate =
-        restored.Apply(392, commit_replay_committed);
+        raftdemo::test::ApplyCommandPayload(restored, 392, commit_replay_committed);
     EXPECT_TRUE(replay_commit_duplicate.Ok);
     EXPECT_EQ(replay_commit_duplicate.message, "idempotent replay");
     EXPECT_EQ(restored.LastAppliedIndex(), 391U);
@@ -335,7 +335,7 @@ TEST(MetadataStateMachineTest, SnapshotLoadThenReplayRestoresFinalStateAndBounda
     EXPECT_EQ(all_listed.records[1].object_key, "replay-committed");
 }
 
-TEST(MetadataStateMachineTest, SaveSnapshotWritesExplicitV2HeaderAndCounts)
+TEST(MetadataStateMachineTest, SaveSnapshotWritesExplicitV3HeaderAndCounts)
 {
     raftdemo::MetadataStateMachine machine;
     EXPECT_TRUE(ApplyMetadataCommand(
@@ -412,8 +412,8 @@ TEST(MetadataStateMachineTest, SaveSnapshotWritesExplicitV2HeaderAndCounts)
     const auto request_fingerprint_count = ReadPodOrFail<std::uint64_t>(in);
     const auto tombstone_count = ReadPodOrFail<std::uint64_t>(in);
 
-    EXPECT_EQ(magic, kMetadataStateMachineSnapshotMagicV2);
-    EXPECT_EQ(version, kMetadataStateMachineSnapshotVersionV2);
+    EXPECT_EQ(magic, kMetadataStateMachineSnapshotMagic);
+    EXPECT_EQ(version, kMetadataStateMachineSnapshotVersion);
     EXPECT_EQ(last_applied_index, 435U);
     EXPECT_EQ(last_applied_term, 46U);
     EXPECT_EQ(bucket_count, 1U);
@@ -553,18 +553,18 @@ TEST(MetadataStateMachineTest, LoadSnapshotRejectsTruncatedOrInconsistentStateWi
 TEST(MetadataStateMachineTest, LoadSnapshotRejectsCorruptedDataAndPreservesState)
 {
     raftdemo::MetadataStateMachine machine;
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            360,
                            raftdemo::SerializeMetadataCommand(
                                MakeCreateBucketCommand("bucket-corrupt", "corrupt-bucket")))
                     .Ok);
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            361,
                            raftdemo::SerializeMetadataCommand(
                                MakeCreateObjectCommand("bucket-corrupt", "object/a", "obj-corrupt",
                                                        "corrupt-object")))
                     .Ok);
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            362,
                            raftdemo::SerializeMetadataCommand(
                                MakeCommitObjectCommand("bucket-corrupt", "object/a", "obj-corrupt",
@@ -579,7 +579,7 @@ TEST(MetadataStateMachineTest, LoadSnapshotRejectsCorruptedDataAndPreservesState
     const std::filesystem::path snapshot_path = MakeSnapshotPath("metadata-corrupt.snapshot");
     std::ofstream out(snapshot_path, std::ios::binary | std::ios::trunc);
     ASSERT_TRUE(out.is_open());
-    const std::uint32_t magic = kMetadataStateMachineSnapshotMagicV2;
+    const std::uint32_t magic = kMetadataStateMachineSnapshotMagic;
     WritePod(out, magic);
     out.flush();
     out.close();
@@ -600,7 +600,7 @@ TEST(MetadataStateMachineTest, LoadSnapshotRejectsCorruptedDataAndPreservesState
 TEST(MetadataStateMachineTest, LoadSnapshotRejectsUnknownVersionAndPreservesState)
 {
     raftdemo::MetadataStateMachine machine;
-    EXPECT_TRUE(machine.Apply(
+    EXPECT_TRUE(raftdemo::test::ApplyCommandPayload(machine, 
                            370,
                            raftdemo::SerializeMetadataCommand(
                                MakeCreateBucketCommand("bucket-version", "version-bucket")))
@@ -609,7 +609,7 @@ TEST(MetadataStateMachineTest, LoadSnapshotRejectsUnknownVersionAndPreservesStat
     const std::filesystem::path snapshot_path = MakeSnapshotPath("metadata-version.snapshot");
     std::ofstream out(snapshot_path, std::ios::binary | std::ios::trunc);
     ASSERT_TRUE(out.is_open());
-    const std::uint32_t magic = kMetadataStateMachineSnapshotMagicV2;
+    const std::uint32_t magic = kMetadataStateMachineSnapshotMagic;
     const std::uint32_t version = 99U;
     const std::uint64_t zero = 0U;
     WritePod(out, magic);

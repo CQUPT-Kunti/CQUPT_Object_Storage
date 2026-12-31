@@ -111,6 +111,7 @@ namespace
 
     raftdemo::MetadataCommand MakeCommitObjectV2Command()
     {
+        const std::string checksum(64U, 'a');
         raftdemo::MetadataCommand command;
         command.command_type = raftdemo::MetadataCommandType::kCommitObject;
         command.request_id = "object-commit-req-1";
@@ -122,10 +123,14 @@ namespace
             8192,
             "etag-commit",
             {
-                raftdemo::ChunkRef{"chunk-1", 0, 4096, {"node-a", "node-b"}, "sha256:c1"},
-                raftdemo::ChunkRef{"chunk-2", 4096, 4096, {"node-b", "node-c"}, "sha256:c2"},
+                raftdemo::ChunkRef{"obj-001~2~0", 0, 4096, 0U, checksum},
+                raftdemo::ChunkRef{"obj-001~2~1", 4096, 4096, 1U, checksum},
             },
-            1710000020};
+            1710000020,
+            1U,
+            4096U,
+            1U,
+            1U};
         command.request_context = raftdemo::RequestRecord{
             "object-commit-req-1",
             raftdemo::MetadataRequestType::kCommitObject,
@@ -395,9 +400,12 @@ TEST(MetadataCommandTest, CommitObjectV2CommandSerializeParseValidateSucceeds)
     EXPECT_EQ(parsed.commit_object->object_key, "object/demo");
     EXPECT_EQ(parsed.commit_object->object_id, "obj-001");
     ASSERT_EQ(parsed.commit_object->chunks.size(), 2U);
-    EXPECT_EQ(parsed.commit_object->chunks[0].chunk_id, "chunk-1");
+    EXPECT_EQ(parsed.commit_object->chunks[0].chunk_id, "obj-001~2~0");
     EXPECT_EQ(parsed.commit_object->chunks[1].offset, 4096U);
-    EXPECT_EQ(parsed.commit_object->chunks[1].replica_nodes[1], "node-c");
+    ASSERT_TRUE(parsed.commit_object->chunks[1].pg_id.has_value());
+    EXPECT_EQ(*parsed.commit_object->chunks[1].pg_id, 1U);
+    ASSERT_TRUE(parsed.commit_object->manifest_version.has_value());
+    EXPECT_EQ(*parsed.commit_object->manifest_version, 1U);
     EXPECT_TRUE(parsed.CarriesChunkRefs());
     EXPECT_TRUE(raftdemo::ValidateMetadataCommand(parsed, &error));
 }

@@ -407,12 +407,11 @@ namespace raftdemo
       out->set_chunk_id(ref.chunk_id);
       out->set_offset(ref.offset);
       out->set_size(ref.size);
-      out->clear_replica_nodes();
-      for (const auto &node : ref.replica_nodes)
-      {
-        out->add_replica_nodes(node);
-      }
       out->set_checksum(ref.checksum);
+      if (ref.pg_id.has_value())
+      {
+        out->set_pg_id(*ref.pg_id);
+      }
     }
 
     void FillObjectRecord(const ObjectRecord &record, raft::ObjectRecord *out)
@@ -436,6 +435,22 @@ namespace raftdemo
       out->set_create_time(record.create_time);
       out->set_commit_time(record.commit_time.value_or(0));
       out->set_delete_time(record.delete_time.value_or(0));
+      if (record.manifest_version.has_value())
+      {
+        out->set_manifest_version(*record.manifest_version);
+      }
+      if (record.chunk_size.has_value())
+      {
+        out->set_chunk_size(*record.chunk_size);
+      }
+      if (record.hash_version.has_value())
+      {
+        out->set_hash_version(*record.hash_version);
+      }
+      if (record.map_epoch.has_value())
+      {
+        out->set_map_epoch(*record.map_epoch);
+      }
     }
 
     void FillSummary(const NodeStatusSnapshot &status,
@@ -783,18 +798,16 @@ namespace raftdemo
       refs.reserve(static_cast<std::size_t>(chunks.size()));
       for (const auto &chunk : chunks)
       {
-        std::vector<std::string> replicas;
-        replicas.reserve(static_cast<std::size_t>(chunk.replica_nodes_size()));
-        for (const auto &node : chunk.replica_nodes())
+        ChunkRef ref;
+        ref.chunk_id = chunk.chunk_id();
+        ref.offset = chunk.offset();
+        ref.size = chunk.size();
+        if (chunk.has_pg_id())
         {
-          replicas.push_back(node);
+          ref.pg_id = chunk.pg_id();
         }
-        refs.push_back(ChunkRef{
-            chunk.chunk_id(),
-            chunk.offset(),
-            chunk.size(),
-            std::move(replicas),
-            chunk.checksum()});
+        ref.checksum = chunk.checksum();
+        refs.push_back(std::move(ref));
       }
       return refs;
     }
@@ -806,15 +819,32 @@ namespace raftdemo
       MetadataCommand command;
       command.command_type = MetadataCommandType::kCommitObject;
       command.request_id = request.request_id();
-      command.commit_object = CommitObjectCommandPayload{
-          request.bucket(),
-          request.object_key(),
-          request.object_id(),
-          request.version(),
-          request.size(),
-          request.etag(),
-          MakeChunkRefs(request.chunks()),
-          client_time};
+      CommitObjectCommandPayload payload;
+      payload.bucket = request.bucket();
+      payload.object_key = request.object_key();
+      payload.object_id = request.object_id();
+      payload.version = request.version();
+      payload.size = request.size();
+      payload.etag = request.etag();
+      payload.chunks = MakeChunkRefs(request.chunks());
+      payload.commit_time = client_time;
+      if (request.has_manifest_version())
+      {
+        payload.manifest_version = request.manifest_version();
+      }
+      if (request.has_chunk_size())
+      {
+        payload.chunk_size = request.chunk_size();
+      }
+      if (request.has_hash_version())
+      {
+        payload.hash_version = request.hash_version();
+      }
+      if (request.has_map_epoch())
+      {
+        payload.map_epoch = request.map_epoch();
+      }
+      command.commit_object = std::move(payload);
       command.request_context = MakeRequestContext(request.request_id(),
                                                    MetadataRequestType::kCommitObject,
                                                    request.bucket(),

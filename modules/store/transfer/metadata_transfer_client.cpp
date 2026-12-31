@@ -409,8 +409,6 @@ namespace storedemo
             committed_chunk.size = chunk.size();
             committed_chunk.checksum =
                 InferChunkChecksum(chunk.size(), chunk.checksum());
-            committed_chunk.replica_nodes.assign(chunk.replica_nodes().begin(),
-                                                 chunk.replica_nodes().end());
             if (chunk.has_pg_id())
             {
                 committed_chunk.pg_id = chunk.pg_id();
@@ -499,26 +497,6 @@ namespace storedemo
                 if (error_detail != nullptr)
                 {
                     *error_detail = "chunk_size must be greater than zero";
-                }
-                return false;
-            }
-            if (request.desired_replica_count == 0)
-            {
-                if (error_detail != nullptr)
-                {
-                    *error_detail =
-                        "desired_replica_count must be greater than zero";
-                }
-                return false;
-            }
-            if (request.minimum_successful_writes == 0 ||
-                request.minimum_successful_writes >
-                    request.desired_replica_count)
-            {
-                if (error_detail != nullptr)
-                {
-                    *error_detail =
-                        "minimum_successful_writes must be in [1, desired_replica_count]";
                 }
                 return false;
             }
@@ -847,11 +825,6 @@ namespace storedemo
                 write_plan.object_id = request.object_id;
                 write_plan.version = proto_response.object().version();
                 write_plan.chunk_size_bytes = request.chunk_size;
-                write_plan.replica_count = request.desired_replica_count;
-                write_plan.minimum_successful_writes =
-                    request.minimum_successful_writes;
-                write_plan.total_chunks = 0;
-                write_plan.placement_epoch = 0;
                 write_plan.object_checksum = request.expected_object_checksum;
                 if (!proto_response.object().etag().empty())
                 {
@@ -872,7 +845,6 @@ namespace storedemo
                 }
                 write_plan.created_at_unix_ms =
                     proto_response.object().create_time();
-                write_plan.expires_at_unix_ms = 0;
                 call_result.result.write_plan = std::move(write_plan);
             }
 
@@ -959,10 +931,6 @@ namespace storedemo
             proto_chunk->set_chunk_id(chunk.identity.chunk_id);
             proto_chunk->set_offset(chunk.identity.offset);
             proto_chunk->set_size(chunk.size);
-            for (const auto &node_id : chunk.replica_nodes)
-            {
-                proto_chunk->add_replica_nodes(node_id);
-            }
             proto_chunk->set_checksum(chunk.checksum.value);
             if (chunk.pg_id.has_value())
             {

@@ -2101,7 +2101,6 @@ namespace
             EXPECT_EQ(chunk.size, expected_sizes[i]);
             ASSERT_TRUE(chunk.pg_id.has_value());
             EXPECT_EQ(*chunk.pg_id, 0U);
-            EXPECT_TRUE(chunk.replica_nodes.empty());
             EXPECT_EQ(chunk.checksum.value,
                       ChecksumOf(content.substr(expected_offset,
                                                 expected_sizes[i]))

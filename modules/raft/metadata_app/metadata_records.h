@@ -34,12 +34,12 @@ namespace raftdemo
         std::string chunk_id;
         uint64_t offset = 0;
         uint64_t size = 0;
-        std::vector<std::string> replica_nodes;
+        std::optional<uint32_t> pg_id;
         std::string checksum;
 
-        bool HasReplicaNodes() const
+        bool HasPgId() const
         {
-            return !replica_nodes.empty();
+            return pg_id.has_value();
         }
     };
 
@@ -69,6 +69,11 @@ namespace raftdemo
         uint64_t create_time = 0;
         std::optional<uint64_t> commit_time;
         std::optional<uint64_t> delete_time;
+        // PG Manifest（唯一格式）对象级字段。
+        std::optional<uint32_t> manifest_version;
+        std::optional<uint64_t> chunk_size;
+        std::optional<uint32_t> hash_version;
+        std::optional<uint64_t> map_epoch;
 
         bool IsPending() const
         {

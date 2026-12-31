@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "store/common/store_types.h"
-#include "store/placement/replica_policy.h"
+#include "store/common/store_types.h"
 
 namespace storedemo
 {

@@ -363,7 +363,11 @@ namespace
             size,
             etag,
             std::move(chunks),
-            commit_time};
+            commit_time,
+            1U,
+            size,
+            1U,
+            1U};
         command.request_context = raftdemo::RequestRecord{
             request_id,
             raftdemo::MetadataRequestType::kCommitObject,
@@ -2434,7 +2438,7 @@ namespace
             raftdemo::ChunkRef{.chunk_id = identity.chunk_id,
                                .offset = identity.offset,
                                .size = static_cast<std::uint64_t>(fixture.payload.size()),
-                               .replica_nodes = {store->config().node_id},
+                               .pg_id = 0U,
                                .checksum =
                                    ComputeStoreChecksumOrThrow(fixture.payload).value}};
         ASSERT_TRUE(raftdemo::test::ApplyMetadataCommand(

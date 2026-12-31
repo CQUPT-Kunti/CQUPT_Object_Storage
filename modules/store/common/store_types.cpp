@@ -323,6 +323,49 @@ namespace storedemo
         return "Unknown";
     }
 
+    const char *ToString(const StorageNodeHealth health)
+    {
+        switch (health)
+        {
+        case StorageNodeHealth::kHealthy:
+            return "Healthy";
+        case StorageNodeHealth::kDegraded:
+            return "Degraded";
+        case StorageNodeHealth::kReadOnly:
+            return "ReadOnly";
+        case StorageNodeHealth::kUnavailable:
+            return "Unavailable";
+        case StorageNodeHealth::kDraining:
+            return "Draining";
+        }
+
+        return "Unknown";
+    }
+
+    const char *ToString(const StorageNodeDiskPressure pressure)
+    {
+        switch (pressure)
+        {
+        case StorageNodeDiskPressure::kLow:
+            return "Low";
+        case StorageNodeDiskPressure::kMedium:
+            return "Medium";
+        case StorageNodeDiskPressure::kHigh:
+            return "High";
+        case StorageNodeDiskPressure::kFull:
+            return "Full";
+        }
+
+        return "Unknown";
+    }
+
+    std::uint64_t StorageNodeLoadSnapshot::TotalInflight() const
+    {
+        return static_cast<std::uint64_t>(active_reads) +
+               static_cast<std::uint64_t>(active_writes) +
+               static_cast<std::uint64_t>(queued_ops);
+    }
+
     bool IsRetriableStatus(const StorageNodeStatusCode code)
     {
         switch (code)

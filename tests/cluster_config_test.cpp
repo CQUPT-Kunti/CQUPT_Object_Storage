@@ -1103,6 +1103,20 @@ namespace clusterdemo
       "data_dir": "store-1",
       "capacity_bytes": 1024,
       "failure_domain": { "zone": "z1", "rack": "r1" }
+    },
+    {
+      "node_id": "store-2",
+      "endpoint": "127.0.0.1:3302",
+      "data_dir": "store-2",
+      "capacity_bytes": 1024,
+      "failure_domain": { "zone": "z2", "rack": "r2" }
+    },
+    {
+      "node_id": "store-3",
+      "endpoint": "127.0.0.1:3303",
+      "data_dir": "store-3",
+      "capacity_bytes": 1024,
+      "failure_domain": { "zone": "z3", "rack": "r3" }
     }
   ],
   "initial_raft_membership": {
@@ -1146,7 +1160,7 @@ namespace clusterdemo
     "snapshot_log_threshold": 10000,
     "snapshot_interval_ms": 1800000,
     "snapshot_max_snapshot_count": 5,
-    "proposal_max_command_bytes": 1048576
+    "max_entry_bytes": 1048576
   }
 })JSON";
 
@@ -1170,7 +1184,7 @@ namespace clusterdemo
             EXPECT_EQ(loaded.config->raft_runtime.snapshot_log_threshold, 10000ULL);
             EXPECT_EQ(loaded.config->raft_runtime.snapshot_interval_ms, 1800000ULL);
             EXPECT_EQ(loaded.config->raft_runtime.snapshot_max_snapshot_count, 5ULL);
-            EXPECT_EQ(loaded.config->raft_runtime.proposal_max_command_bytes, 1048576ULL);
+            EXPECT_EQ(loaded.config->raft_runtime.max_entry_bytes, 1048576ULL);
 
             const std::string serialized = SerializeClusterConfigToJson(*loaded.config);
             EXPECT_NE(serialized.find("\"store\""), std::string::npos);

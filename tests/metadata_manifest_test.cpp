@@ -53,7 +53,7 @@ namespace
         EXPECT_EQ(actual.chunk_id, expected.chunk_id);
         EXPECT_EQ(actual.offset, expected.offset);
         EXPECT_EQ(actual.size, expected.size);
-        EXPECT_EQ(actual.replica_nodes, expected.replica_nodes);
+        EXPECT_EQ(actual.pg_id, expected.pg_id);
         EXPECT_EQ(actual.checksum, expected.checksum);
     }
 
@@ -127,7 +127,11 @@ namespace
             size,
             etag,
             std::move(chunks),
-            commit_time};
+            commit_time,
+            1U,
+            128U,
+            1U,
+            1U};
         command.request_context = raftdemo::RequestRecord{
             request_id,
             raftdemo::MetadataRequestType::kCommitObject,
@@ -150,8 +154,8 @@ TEST(MetadataManifestTest, MetadataProtoCarriesChunkRefsWithoutPayloadBytes)
     ASSERT_NE(raft::ListObjectsResponse::descriptor(), nullptr);
 
     EXPECT_EQ(raft::ChunkRef::descriptor()->field_count(), 5);
-    EXPECT_EQ(raft::ObjectRecord::descriptor()->field_count(), 11);
-    EXPECT_EQ(raft::CommitObjectRequest::descriptor()->field_count(), 9);
+    EXPECT_EQ(raft::ObjectRecord::descriptor()->field_count(), 15);
+    EXPECT_EQ(raft::CommitObjectRequest::descriptor()->field_count(), 13);
 
     EXPECT_EQ(raft::ChunkRef::descriptor()->FindFieldByName("payload"), nullptr);
     EXPECT_EQ(raft::ObjectRecord::descriptor()->FindFieldByName("payload"), nullptr);
@@ -185,11 +189,13 @@ TEST(MetadataManifestTest,
 
     const std::string payload_marker =
         "T095_PAYLOAD_MUST_STAY_OUT_OF_METADATA_SNAPSHOT";
+    const std::string checksum_a(64U, 'a');
+    const std::string checksum_b(64U, 'b');
     const std::vector<raftdemo::ChunkRef> expected_chunks{
         raftdemo::ChunkRef{
-            "chunk-t095-0", 0, 128, {"node-a", "node-b"}, "sha256:chunk-a"},
+            "obj-t095-manifest~7~0", 0, 128, 0U, checksum_a},
         raftdemo::ChunkRef{
-            "chunk-t095-1", 128, 96, {"node-c"}, "sha256:chunk-b"}};
+            "obj-t095-manifest~7~1", 128, 96, 1U, checksum_b}};
 
     std::uint64_t index = 1;
     ASSERT_TRUE(ApplyMetadataCommand(

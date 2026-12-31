@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <span>
 #include <string>
 
 #include "raft/metadata_app/metadata_command.h"
@@ -18,12 +19,26 @@ namespace raftdemo
 
 namespace raftdemo::test
 {
+    inline std::span<const std::uint8_t> PayloadBytes(const std::string &payload)
+    {
+        return {reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size()};
+    }
+
+    inline ApplyResult ApplyCommandPayload(MetadataStateMachine &machine,
+                                           const std::uint64_t index,
+                                           const std::string &payload,
+                                           const std::uint64_t term = 0)
+    {
+        return machine.Apply(index, term, PayloadBytes(payload));
+    }
+
     inline ApplyResult ApplyMetadataCommand(MetadataStateMachine &machine,
                                             const std::uint64_t index,
                                             const MetadataCommand &command,
                                             const std::uint64_t term = 0)
     {
-        return machine.Apply(index, term, raftdemo::SerializeMetadataCommand(command));
+        return ApplyCommandPayload(machine, index,
+                                   raftdemo::SerializeMetadataCommand(command), term);
     }
 
     inline MetadataCommand MakeCreateBucketCommand(const std::string &bucket,
@@ -72,11 +87,52 @@ namespace raftdemo::test
                          object_key,
                          object_id,
                          1,
-                         64,
+                         512,
                          "etag-" + object_id,
                          ObjectState::PENDING,
                          {},
                          create_time,
+                         std::nullopt,
+                         std::nullopt}};
+        command.request_context = RequestRecord{
+            request_id,
+            MetadataRequestType::kCreateObject,
+            bucket,
+            object_key,
+            "accepted",
+            0,
+            create_time,
+            std::nullopt};
+        return command;
+    }
+
+    inline MetadataCommand MakeCreateObjectCommandWithSizeVersion(
+        const std::string &bucket,
+        const std::string &object_key,
+        const std::string &object_id,
+        const std::uint64_t version,
+        const std::string &request_id,
+        const std::uint64_t size,
+        const std::string &etag,
+        const std::uint64_t create_time = 1712000001)
+    {
+        MetadataCommand command;
+        command.command_type = MetadataCommandType::kCreateObject;
+        command.request_id = request_id;
+        command.create_object = CreateObjectCommandPayload{
+            ObjectRecord{bucket,
+                         object_key,
+                         object_id,
+                         version,
+                         size,
+                         etag,
+                         ObjectState::PENDING,
+                         {},
+                         create_time,
+                         std::nullopt,
+                         std::nullopt,
+                         std::nullopt,
+                         std::nullopt,
                          std::nullopt,
                          std::nullopt}};
         command.request_context = RequestRecord{
@@ -97,6 +153,8 @@ namespace raftdemo::test
                                                    const std::string &request_id,
                                                    const std::uint64_t commit_time = 1710000005)
     {
+        const std::string checksum_a(64U, 'a');
+        const std::string checksum_b(64U, 'b');
         MetadataCommand command;
         command.command_type = MetadataCommandType::kCommitObject;
         command.request_id = request_id;
@@ -107,9 +165,13 @@ namespace raftdemo::test
             1,
             512,
             "etag-commit-" + object_id,
-            {ChunkRef{"chunk-a", 0, 256, {"node-a", "node-b"}, "checksum-a"},
-             ChunkRef{"chunk-b", 256, 256, {"node-c"}, "checksum-b"}},
-            commit_time};
+            {ChunkRef{object_id + "~1~0", 0, 256, 0U, checksum_a},
+             ChunkRef{object_id + "~1~1", 256, 256, 1U, checksum_b}},
+            commit_time,
+            1U,
+            256U,
+            1U,
+            1U};
         command.request_context = RequestRecord{
             request_id,
             MetadataRequestType::kCommitObject,

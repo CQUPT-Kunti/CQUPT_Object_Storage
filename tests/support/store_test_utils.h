@@ -6,7 +6,9 @@
 #include <cctype>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -16,6 +18,58 @@
 
 namespace storedemo::test
 {
+    struct FixtureBinaryPayload
+    {
+        std::string payload;
+        std::filesystem::path source_path;
+        bool used_repo_fixture{false};
+    };
+
+    inline std::filesystem::path StoreTestRepoRoot()
+    {
+        return std::filesystem::path(__FILE__)
+            .parent_path()
+            .parent_path()
+            .parent_path()
+            .lexically_normal();
+    }
+
+    inline FixtureBinaryPayload LoadUploadFixtureBinaryPayload()
+    {
+        const auto fixture_path =
+            StoreTestRepoRoot() / "tests" / "test_file" / "test_file.deb";
+        if (!std::filesystem::exists(fixture_path))
+        {
+            throw std::runtime_error("missing upload fixture: " +
+                                     fixture_path.string());
+        }
+        std::ifstream input(fixture_path, std::ios::binary);
+        if (!input.is_open())
+        {
+            throw std::runtime_error("failed to open upload fixture: " +
+                                     fixture_path.string());
+        }
+        return FixtureBinaryPayload{
+            .payload = std::string(std::istreambuf_iterator<char>(input),
+                                   std::istreambuf_iterator<char>()),
+            .source_path = fixture_path,
+            .used_repo_fixture = true};
+    }
+
+    inline ChunkChecksum ComputeStoreChecksumOrThrow(std::string_view payload)
+    {
+        ChunkChecksum checksum;
+        std::string error_detail;
+        const auto status =
+            ComputeChunkChecksum(payload, &checksum, &error_detail);
+        if (status != StorageNodeStatusCode::kOk)
+        {
+            throw std::runtime_error("failed to compute store checksum: " +
+                                     error_detail);
+        }
+        return checksum;
+    }
+
     inline std::string SanitizeStoreTestName(std::string_view name)
     {
         std::string sanitized;

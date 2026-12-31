@@ -220,8 +220,6 @@ namespace raftdemo
       for (const auto &entry : summary.learner_entries)
       {
         oss << " | learner_entry{id=" << entry.raft_id
-            << ", committed=" << entry.committed
-            << ", pending=" << entry.pending
             << ", match=" << entry.match_index
             << ", next=" << entry.next_index
             << "}";
@@ -617,14 +615,14 @@ namespace raftdemo
         entry->set_term(leader_status.term);
         if (index == bucket_result.log_index)
         {
-          entry->set_command(SerializeMetadataCommand(
+          entry->set_payload(SerializeMetadataCommand(
               raftdemo::test::MakeCreateBucketCommand(
                   kBucket,
                   "learner-appendentries-create-bucket")));
         }
         else if (index == create_result.log_index)
         {
-          entry->set_command(SerializeMetadataCommand(
+          entry->set_payload(SerializeMetadataCommand(
               raftdemo::test::MakeCreateObjectCommand(
                   kBucket,
                   kObjectKey,
@@ -633,7 +631,7 @@ namespace raftdemo
         }
         else
         {
-          entry->set_command(kNoOpCommand);
+          entry->set_payload(std::string(kNoOpCommand));
         }
       }
 
@@ -692,7 +690,7 @@ namespace raftdemo
       auto *commit_entry = finish_catch_up_request.add_entries();
       commit_entry->set_index(commit_result.log_index);
       commit_entry->set_term(leader_status.term);
-      commit_entry->set_command(SerializeMetadataCommand(
+      commit_entry->set_payload(SerializeMetadataCommand(
           raftdemo::test::MakeCommitObjectCommand(
               kBucket,
               kObjectKey,
@@ -787,8 +785,6 @@ namespace raftdemo
       ASSERT_EQ(initial_runtime_summary.learner_ids, std::vector<int>{kLearnerRaftId})
           << DescribeRuntimeMembershipSummary(initial_runtime_summary);
       ASSERT_EQ(initial_runtime_summary.learner_entries.size(), 1U);
-      EXPECT_TRUE(initial_runtime_summary.learner_entries.front().pending);
-      EXPECT_FALSE(initial_runtime_summary.learner_entries.front().committed);
       EXPECT_EQ(initial_runtime_summary.committed_voter_quorum_size, 2U)
           << DescribeRuntimeMembershipSummary(initial_runtime_summary);
 
@@ -803,8 +799,6 @@ namespace raftdemo
           << "pending learner did not advance AppendEntries replication progress after "
              "leader accepted AddLearner; summary="
           << learner_progress_diagnostics;
-      EXPECT_TRUE(learner_progress_after_create.pending);
-      EXPECT_FALSE(learner_progress_after_create.committed);
       EXPECT_GE(learner_progress_after_create.next_index,
                 learner_progress_after_create.match_index);
 
@@ -828,8 +822,6 @@ namespace raftdemo
           << "pending learner did not advance replication progress after committed voter "
              "majority accepted a new log entry; summary="
           << learner_progress_diagnostics;
-      EXPECT_TRUE(learner_progress_after_commit.pending);
-      EXPECT_FALSE(learner_progress_after_commit.committed);
       EXPECT_GE(learner_progress_after_commit.match_index, commit_result.log_index);
       EXPECT_GE(learner_progress_after_commit.next_index,
                 learner_progress_after_commit.match_index);

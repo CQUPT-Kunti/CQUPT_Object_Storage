@@ -1,5 +1,5 @@
 #include "cluster/cluster_config.h"
-#include "store/transfer/object_transfer.h"
+#include "store/transfer/transfer_types.h"
 
 #include "store/transfer/metadata_transfer_client.h"
 #include "store/transfer/pg_object_transfer.h"
@@ -1586,15 +1586,6 @@ namespace
         return client_config;
     }
 
-    [[nodiscard]] storedemo::ObjectTransfer CreateObjectTransfer(
-        const ClientConfig &config)
-    {
-        return storedemo::ObjectTransfer(CreateMetadataClientSeed(config),
-                                         storedemo::CreateGrpcStorageTransferClient(
-                                             MakeStorageTransferClientConfig(config)),
-                                         CreateViewClient(config));
-    }
-
     [[nodiscard]] int RunUpload(const ParsedArgs &args,
                                 const ClientConfig &config)
     {
@@ -1672,11 +1663,17 @@ namespace
     [[nodiscard]] int RunDownload(const ParsedArgs &args,
                                   const ClientConfig &config)
     {
-        storedemo::ObjectTransfer transfer = CreateObjectTransfer(config);
-        auto session = transfer.StartDownloadSession(
-            {.request_id = args.request_id.empty()
-                               ? GenerateRequestId("download", args.object_key)
-                               : args.request_id,
+        const std::string request_id =
+            args.request_id.empty()
+                ? GenerateRequestId("download", args.object_key)
+                : args.request_id;
+        storedemo::PgObjectTransfer transfer(
+            CreateViewClient(config),
+            CreateMetadataClientSeed(config),
+            storedemo::CreateGrpcStorageTransferClient(
+                MakeStorageTransferClientConfig(config)));
+        const storedemo::PgDownloadResult result = transfer.Download(
+            {.request_id = request_id,
              .cluster_id = config.cluster_id,
              .bucket = args.bucket,
              .object_key = args.object_key,
@@ -1684,10 +1681,6 @@ namespace
              .version = args.version,
              .destination_path = args.destination_path,
              .concurrency = args.concurrency.value_or(config.download_concurrency)});
-
-        auto checksum_state = storedemo::CreateTransferChecksumState();
-        const storedemo::DownloadObjectResult result =
-            session->Execute(*checksum_state);
 
         // 只有最终对象 checksum 已验证通过，CLI 才能输出 PASS。
         if (!result.ok() || !result.checksum_verified)
@@ -1699,7 +1692,7 @@ namespace
             const std::string effective_error =
                 !result.error_detail.empty()
                     ? result.error_detail
-                    : "download session completed without final checksum verification";
+                    : "download completed without final checksum verification";
             std::cerr << "download FAILED"
                       << " request_id=" << result.session.request_id
                       << " status=" << ToString(effective_status)

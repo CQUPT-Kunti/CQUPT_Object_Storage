@@ -16,8 +16,8 @@ namespace raftdemo
 {
     namespace
     {
-        constexpr std::uint32_t kMetadataStateMachineSnapshotMagicV2 = 0x4D445332U; // "MDS2"
-        constexpr std::uint32_t kMetadataStateMachineSnapshotVersionV2 = 2U;
+        constexpr std::uint32_t kMetadataStateMachineSnapshotMagic = 0x4D445332U; // "MDS2"
+        constexpr std::uint32_t kMetadataStateMachineSnapshotVersion = 3U;
 
         template <typename T>
         bool ReadSnapshotPod(std::ifstream &in, T *value, std::string *error)
@@ -65,7 +65,7 @@ namespace raftdemo
             {
                 return true;
             }
-            if (magic != kMetadataStateMachineSnapshotMagicV2)
+            if (magic != kMetadataStateMachineSnapshotMagic)
             {
                 return true;
             }
@@ -101,13 +101,13 @@ namespace raftdemo
                 return false;
             }
 
-            if (version != kMetadataStateMachineSnapshotVersionV2)
+            if (version != kMetadataStateMachineSnapshotVersion)
             {
                 if (error != nullptr)
                 {
                     std::ostringstream oss;
                     oss << "metadata snapshot version mismatch: data_path=" << data_path.string()
-                        << ", expected_version=" << kMetadataStateMachineSnapshotVersionV2
+                        << ", expected_version=" << kMetadataStateMachineSnapshotVersion
                         << ", actual_version=" << version;
                     *error = oss.str();
                 }
@@ -131,8 +131,6 @@ namespace raftdemo
 
             return true;
         }
-        constexpr std::uint32_t kMetadataStateMachineSnapshotMagic = 0x4D445332U;      // "MDS2"
-        constexpr std::uint32_t kMetadataStateMachineSnapshotVersion = 2U;
         ApplyResult MakeApplyFailure(const std::string &message)
         {
             return {false, message};
@@ -559,14 +557,51 @@ namespace raftdemo
             return true;
         }
 
+        template <typename T>
+        bool WriteOptionalValue(std::ofstream &out, const std::optional<T> &value)
+        {
+            const std::uint8_t has = value.has_value() ? 1U : 0U;
+            if (!WritePod(out, has))
+            {
+                return false;
+            }
+            return !value.has_value() || WritePod(out, *value);
+        }
+
+        template <typename T>
+        bool ReadOptionalValue(std::ifstream &in, std::optional<T> *value)
+        {
+            if (value == nullptr)
+            {
+                return false;
+            }
+            std::uint8_t has = 0;
+            if (!ReadPod(in, &has) || has > 1U)
+            {
+                return false;
+            }
+            if (has == 0U)
+            {
+                value->reset();
+                return true;
+            }
+            T decoded{};
+            if (!ReadPod(in, &decoded))
+            {
+                return false;
+            }
+            *value = decoded;
+            return true;
+        }
+
         bool WriteChunkRef(std::ofstream &out,
                            const ChunkRef &chunk)
         {
             return WriteString(out, chunk.chunk_id) &&
                    WritePod(out, chunk.offset) &&
                    WritePod(out, chunk.size) &&
-                   WriteStringVector(out, chunk.replica_nodes) &&
-                   WriteString(out, chunk.checksum);
+                   WriteString(out, chunk.checksum) &&
+                   WriteOptionalValue(out, chunk.pg_id);
         }
 
         bool ReadChunkRef(std::ifstream &in,
@@ -581,8 +616,8 @@ namespace raftdemo
             if (!ReadString(in, &decoded.chunk_id) ||
                 !ReadPod(in, &decoded.offset) ||
                 !ReadPod(in, &decoded.size) ||
-                !ReadStringVector(in, &decoded.replica_nodes) ||
-                !ReadString(in, &decoded.checksum))
+                !ReadString(in, &decoded.checksum) ||
+                !ReadOptionalValue(in, &decoded.pg_id))
             {
                 return false;
             }
@@ -650,7 +685,11 @@ namespace raftdemo
                    WriteChunkRefVector(out, record.chunks) &&
                    WritePod(out, record.create_time) &&
                    WriteOptionalUInt64(out, record.commit_time) &&
-                   WriteOptionalUInt64(out, record.delete_time);
+                   WriteOptionalUInt64(out, record.delete_time) &&
+                   WriteOptionalValue(out, record.manifest_version) &&
+                   WriteOptionalValue(out, record.chunk_size) &&
+                   WriteOptionalValue(out, record.hash_version) &&
+                   WriteOptionalValue(out, record.map_epoch);
         }
 
         bool ReadObjectRecord(std::ifstream &in,
@@ -673,7 +712,11 @@ namespace raftdemo
                 !ReadChunkRefVector(in, &decoded.chunks) ||
                 !ReadPod(in, &decoded.create_time) ||
                 !ReadOptionalUInt64(in, &decoded.commit_time) ||
-                !ReadOptionalUInt64(in, &decoded.delete_time))
+                !ReadOptionalUInt64(in, &decoded.delete_time) ||
+                !ReadOptionalValue(in, &decoded.manifest_version) ||
+                !ReadOptionalValue(in, &decoded.chunk_size) ||
+                !ReadOptionalValue(in, &decoded.hash_version) ||
+                !ReadOptionalValue(in, &decoded.map_epoch))
             {
                 return false;
             }
@@ -759,7 +802,7 @@ namespace raftdemo
             return left.chunk_id == right.chunk_id &&
                    left.offset == right.offset &&
                    left.size == right.size &&
-                   left.replica_nodes == right.replica_nodes &&
+                   left.pg_id == right.pg_id &&
                    left.checksum == right.checksum;
         }
 
@@ -900,6 +943,20 @@ namespace raftdemo
                     if (!ChunkRefVectorEquals(chunk_it->second, record.chunks))
                     {
                         return set_error("chunk ref index does not match committed object");
+                    }
+                    if (!record.manifest_version.has_value() ||
+                        !record.chunk_size.has_value() ||
+                        !record.hash_version.has_value() ||
+                        !record.map_epoch.has_value())
+                    {
+                        return set_error("committed object is missing PG manifest fields");
+                    }
+                    for (const ChunkRef &chunk : record.chunks)
+                    {
+                        if (!chunk.pg_id.has_value())
+                        {
+                            return set_error("committed object chunk is missing pg_id");
+                        }
                     }
                 }
                 else if (chunk_it != chunk_ref_index.end())
@@ -1169,6 +1226,14 @@ namespace raftdemo
             {
                 return MakeApplyFailure("state conflict: object_id mismatch");
             }
+            if (payload.version != 0 && payload.version != object_it->second.version)
+            {
+                return MakeApplyFailure("state conflict: object version mismatch");
+            }
+            if (payload.size != 0 && payload.size != object_it->second.size)
+            {
+                return MakeApplyFailure("state conflict: object size mismatch");
+            }
             if (object_it->second.IsCommitted())
             {
                 return MakeApplyFailure("state conflict: object already committed");
@@ -1184,6 +1249,10 @@ namespace raftdemo
             record.size = payload.size;
             record.etag = payload.etag;
             record.chunks = payload.chunks;
+            record.manifest_version = payload.manifest_version;
+            record.chunk_size = payload.chunk_size;
+            record.hash_version = payload.hash_version;
+            record.map_epoch = payload.map_epoch;
             if (payload.commit_time.has_value())
             {
                 record.commit_time = payload.commit_time;

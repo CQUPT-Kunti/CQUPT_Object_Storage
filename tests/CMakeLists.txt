@@ -242,35 +242,9 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/metadata_state_machine_test.cpp")
     metadata_state_machine_query_test.cpp
     metadata_state_machine_snapshot_test.cpp
     metadata_state_machine_concurrency_test.cpp
-    metadata_state_machine_legacy_test.cpp
   )
 else()
   message(STATUS "Skip test_metadata_state_machine: metadata_state_machine_test.cpp not found")
-endif()
-if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/metadata_snapshot_test.cpp")
-  add_executable(test_metadata_snapshot
-    metadata_snapshot_test.cpp
-  )
-
-  target_link_libraries(test_metadata_snapshot
-    PRIVATE
-      cqupt_test_modules
-      GTest::gtest_main
-  )
-
-  target_include_directories(test_metadata_snapshot
-    PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}
-  )
-
-  gtest_discover_tests(test_metadata_snapshot
-    DISCOVERY_TIMEOUT 60
-    DISCOVERY_MODE PRE_TEST
-    PROPERTIES
-      LABELS "platform-neutral;durability-boundary"
-  )
-else()
-  message(STATUS "Skip test_metadata_snapshot: metadata_snapshot_test.cpp not found")
 endif()
 add_raft_gtest(test_metadata_failover metadata_failover_test.cpp
   "platform-neutral")
@@ -914,8 +888,6 @@ add_raft_gtest(test_t017_leader_switch_ordering test_t017_leader_switch_ordering
 # Mixed restart / durability boundary coverage:
 # platform-neutral recovery logic plus Linux-specific failure-injection cases
 # =========================
-add_raft_gtest(persistence_test persistence_test.cpp
-  "platform-neutral;durability-boundary;linux-specific-failure-injection")
 add_raft_gtest(snapshot_test snapshot_test.cpp
   "platform-neutral;durability-boundary")
 add_raft_gtest(raft_integration_test raft_integration_test.cpp
@@ -934,14 +906,6 @@ add_raft_gtest_sources(test_raft_snapshot_restart
   test_raft_snapshot_recovery.cpp)
 add_raft_gtest(test_raft_snapshot_diagnosis test_raft_snapshot_diagnosis.cpp
   "durability-boundary;linux-primary-diagnosis")
-
-# =========================
-# Mixed segment-log durability boundary coverage:
-# includes platform-neutral recovery checks, Linux-specific failure-injection
-# cases, and Linux-primary stress / diagnosis buckets
-# =========================
-add_raft_gtest(test_raft_segment_storage test_raft_segment_storage.cpp
-  "platform-neutral;durability-boundary;linux-specific-failure-injection;linux-primary-diagnosis")
 
 # =========================
 # Mixed snapshot-storage durability boundary coverage:

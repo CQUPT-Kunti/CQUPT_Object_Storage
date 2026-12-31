@@ -2,10 +2,12 @@
 
 #include <cctype>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -500,8 +502,33 @@ namespace raftdemo
                 AppendField(oss, prefix + "id", Escape(chunk.chunk_id));
                 AppendField(oss, prefix + "offset", std::to_string(chunk.offset));
                 AppendField(oss, prefix + "size", std::to_string(chunk.size));
-                AppendField(oss, prefix + "replicas", JoinEscaped(chunk.replica_nodes));
+                AppendField(oss, prefix + "pg_id",
+                            std::to_string(chunk.pg_id.value_or(0U)));
                 AppendField(oss, prefix + "checksum", Escape(chunk.checksum));
+            }
+        }
+
+        void AppendManifestFields(std::ostringstream *oss, const ObjectRecord &record)
+        {
+            if (record.manifest_version.has_value())
+            {
+                AppendField(oss, "target_manifest_version",
+                            std::to_string(*record.manifest_version));
+            }
+            if (record.chunk_size.has_value())
+            {
+                AppendField(oss, "target_chunk_size",
+                            std::to_string(*record.chunk_size));
+            }
+            if (record.hash_version.has_value())
+            {
+                AppendField(oss, "target_hash_version",
+                            std::to_string(*record.hash_version));
+            }
+            if (record.map_epoch.has_value())
+            {
+                AppendField(oss, "target_map_epoch",
+                            std::to_string(*record.map_epoch));
             }
         }
 
@@ -518,6 +545,7 @@ namespace raftdemo
             AppendOptionalUint64Field(oss, "target_commit_time", record.commit_time);
             AppendOptionalUint64Field(oss, "target_delete_time", record.delete_time);
             AppendChunkFields(oss, record.chunks);
+            AppendManifestFields(oss, record);
         }
 
         void AppendV2CommandPayload(std::ostringstream *oss, const MetadataCommand &command)
@@ -555,6 +583,26 @@ namespace raftdemo
                 AppendField(oss, "target_size", std::to_string(command.commit_object->size));
                 AppendField(oss, "target_etag", Escape(command.commit_object->etag));
                 AppendOptionalUint64Field(oss, "target_commit_time", command.commit_object->commit_time);
+                if (command.commit_object->manifest_version.has_value())
+                {
+                    AppendField(oss, "target_manifest_version",
+                                std::to_string(*command.commit_object->manifest_version));
+                }
+                if (command.commit_object->chunk_size.has_value())
+                {
+                    AppendField(oss, "target_chunk_size",
+                                std::to_string(*command.commit_object->chunk_size));
+                }
+                if (command.commit_object->hash_version.has_value())
+                {
+                    AppendField(oss, "target_hash_version",
+                                std::to_string(*command.commit_object->hash_version));
+                }
+                if (command.commit_object->map_epoch.has_value())
+                {
+                    AppendField(oss, "target_map_epoch",
+                                std::to_string(*command.commit_object->map_epoch));
+                }
                 AppendChunkFields(oss, command.commit_object->chunks);
                 break;
             case MetadataCommandType::kAbortObject:
@@ -835,11 +883,11 @@ namespace raftdemo
                 const auto id_it = fields.find(prefix + "id");
                 const auto offset_it = fields.find(prefix + "offset");
                 const auto size_it = fields.find(prefix + "size");
-                const auto replicas_it = fields.find(prefix + "replicas");
+                const auto pg_id_it = fields.find(prefix + "pg_id");
                 const auto checksum_it = fields.find(prefix + "checksum");
 
                 if (id_it == fields.end() || offset_it == fields.end() || size_it == fields.end() ||
-                    replicas_it == fields.end() || checksum_it == fields.end())
+                    checksum_it == fields.end())
                 {
                     return false;
                 }
@@ -848,10 +896,19 @@ namespace raftdemo
                 if (!Unescape(id_it->second, &chunk.chunk_id) ||
                     !ParseUint64(offset_it->second, &chunk.offset) ||
                     !ParseUint64(size_it->second, &chunk.size) ||
-                    !SplitEscaped(replicas_it->second, &chunk.replica_nodes) ||
                     !Unescape(checksum_it->second, &chunk.checksum))
                 {
                     return false;
+                }
+                if (pg_id_it != fields.end())
+                {
+                    uint64_t pg_id = 0;
+                    if (!ParseUint64(pg_id_it->second, &pg_id) ||
+                        pg_id > std::numeric_limits<uint32_t>::max())
+                    {
+                        return false;
+                    }
+                    chunk.pg_id = static_cast<uint32_t>(pg_id);
                 }
 
                 chunks->push_back(std::move(chunk));
@@ -899,6 +956,30 @@ namespace raftdemo
                 return false;
             }
             *out = value;
+            return true;
+        }
+
+        bool ParseOptionalUint32Field(const FieldMap &fields,
+                                      std::string_view key,
+                                      std::optional<uint32_t> *out)
+        {
+            if (out == nullptr)
+            {
+                return false;
+            }
+            const auto it = fields.find(std::string(key));
+            if (it == fields.end())
+            {
+                out->reset();
+                return true;
+            }
+            uint64_t value = 0;
+            if (!ParseUint64(it->second, &value) ||
+                value > std::numeric_limits<uint32_t>::max())
+            {
+                return false;
+            }
+            *out = static_cast<uint32_t>(value);
             return true;
         }
 
@@ -983,7 +1064,15 @@ namespace raftdemo
                 !ParseRequiredUint64Field(fields, "target_create_time", &parsed.object_record.create_time) ||
                 !ParseOptionalUint64Field(fields, "target_commit_time", &parsed.object_record.commit_time) ||
                 !ParseOptionalUint64Field(fields, "target_delete_time", &parsed.object_record.delete_time) ||
-                !ParseChunkList(fields, &parsed.object_record.chunks))
+                !ParseChunkList(fields, &parsed.object_record.chunks) ||
+                !ParseOptionalUint32Field(fields, "target_manifest_version",
+                                          &parsed.object_record.manifest_version) ||
+                !ParseOptionalUint64Field(fields, "target_chunk_size",
+                                          &parsed.object_record.chunk_size) ||
+                !ParseOptionalUint32Field(fields, "target_hash_version",
+                                          &parsed.object_record.hash_version) ||
+                !ParseOptionalUint64Field(fields, "target_map_epoch",
+                                          &parsed.object_record.map_epoch))
             {
                 return false;
             }
@@ -1006,7 +1095,11 @@ namespace raftdemo
                 !ParseRequiredUint64Field(fields, "target_size", &parsed.size) ||
                 !ParseRequiredEscapedField(fields, "target_etag", &parsed.etag) ||
                 !ParseOptionalUint64Field(fields, "target_commit_time", &parsed.commit_time) ||
-                !ParseChunkList(fields, &parsed.chunks))
+                !ParseChunkList(fields, &parsed.chunks) ||
+                !ParseOptionalUint32Field(fields, "target_manifest_version", &parsed.manifest_version) ||
+                !ParseOptionalUint64Field(fields, "target_chunk_size", &parsed.chunk_size) ||
+                !ParseOptionalUint32Field(fields, "target_hash_version", &parsed.hash_version) ||
+                !ParseOptionalUint64Field(fields, "target_map_epoch", &parsed.map_epoch))
             {
                 return false;
             }
@@ -1349,6 +1442,183 @@ namespace raftdemo
         return true;
     }
 
+    namespace
+    {
+        bool IsSha256Hex(const std::string_view value)
+        {
+            if (value.size() != 64U)
+            {
+                return false;
+            }
+            for (const char c : value)
+            {
+                const bool is_digit = c >= '0' && c <= '9';
+                const bool lower = c >= 'a' && c <= 'f';
+                const bool upper = c >= 'A' && c <= 'F';
+                if (!is_digit && !lower && !upper)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool ParseCanonicalUint64(const std::string_view text, uint64_t *out)
+        {
+            if (text.empty() || text.size() > 20U)
+            {
+                return false;
+            }
+            if (text.size() > 1U && text[0] == '0')
+            {
+                return false;
+            }
+            uint64_t value = 0;
+            for (const char c : text)
+            {
+                if (c < '0' || c > '9')
+                {
+                    return false;
+                }
+                const uint64_t digit = static_cast<uint64_t>(c - '0');
+                if (value > (std::numeric_limits<uint64_t>::max() - digit) / 10U)
+                {
+                    return false;
+                }
+                value = value * 10U + digit;
+            }
+            if (out != nullptr)
+            {
+                *out = value;
+            }
+            return true;
+        }
+
+        // chunk_id 唯一格式：<object_id>~<version>~<chunk_index>。
+        bool ValidateChunkIdAgainstCommit(const std::string_view chunk_id,
+                                          const std::string_view object_id,
+                                          const uint64_t version,
+                                          const uint32_t chunk_index)
+        {
+            const std::size_t first = chunk_id.find('~');
+            if (first == std::string_view::npos || first == 0)
+            {
+                return false;
+            }
+            const std::size_t second = chunk_id.find('~', first + 1U);
+            if (second == std::string_view::npos || second == first + 1U)
+            {
+                return false;
+            }
+            if (chunk_id.find('~', second + 1U) != std::string_view::npos)
+            {
+                return false;
+            }
+            if (chunk_id.substr(0, first) != object_id)
+            {
+                return false;
+            }
+            uint64_t parsed_version = 0;
+            if (!ParseCanonicalUint64(chunk_id.substr(first + 1U, second - first - 1U),
+                                      &parsed_version) ||
+                parsed_version != version)
+            {
+                return false;
+            }
+            uint64_t parsed_index = 0;
+            if (!ParseCanonicalUint64(chunk_id.substr(second + 1U), &parsed_index) ||
+                parsed_index != static_cast<uint64_t>(chunk_index))
+            {
+                return false;
+            }
+            return true;
+        }
+
+        bool ValidateCommitObjectPayload(const CommitObjectCommandPayload &commit,
+                                         std::string *error)
+        {
+            auto fail = [error](std::string message)
+            {
+                if (error != nullptr)
+                {
+                    *error = std::move(message);
+                }
+                return false;
+            };
+
+            // PG Manifest（唯一格式）对象级字段必须齐全且合法。
+            if (!commit.manifest_version.has_value() || *commit.manifest_version != 1U)
+            {
+                return fail("commit_object manifest_version must be 1");
+            }
+            if (!commit.chunk_size.has_value() || *commit.chunk_size == 0)
+            {
+                return fail("commit_object chunk_size must be greater than zero");
+            }
+            if (!commit.hash_version.has_value() || *commit.hash_version != 1U)
+            {
+                return fail("commit_object hash_version must be 1");
+            }
+            if (!commit.map_epoch.has_value() || *commit.map_epoch == 0)
+            {
+                return fail("commit_object map_epoch must be >= 1");
+            }
+
+            if (commit.size == 0 && !commit.chunks.empty())
+            {
+                return fail("commit_object empty object must not carry chunks");
+            }
+            if (commit.size > 0 && commit.chunks.empty())
+            {
+                return fail("commit_object non-empty object must carry chunks");
+            }
+
+            std::unordered_set<std::string> seen_chunk_ids;
+            uint64_t expected_offset = 0;
+            for (std::size_t index = 0; index < commit.chunks.size(); ++index)
+            {
+                const ChunkRef &chunk = commit.chunks[index];
+                if (chunk.size == 0)
+                {
+                    return fail("commit_object chunk size must be greater than zero");
+                }
+                if (chunk.offset != expected_offset)
+                {
+                    return fail("commit_object chunk offsets must be contiguous from zero");
+                }
+                if (chunk.offset > commit.size || chunk.size > commit.size - chunk.offset)
+                {
+                    return fail("commit_object chunk exceeds object size");
+                }
+                if (!ValidateChunkIdAgainstCommit(chunk.chunk_id,
+                                                  commit.object_id,
+                                                  commit.version,
+                                                  static_cast<uint32_t>(index)))
+                {
+                    return fail("commit_object chunk_id must match object_id/version/contiguous chunk_index");
+                }
+                if (!seen_chunk_ids.insert(chunk.chunk_id).second)
+                {
+                    return fail("commit_object duplicate chunk_id");
+                }
+                if (!IsSha256Hex(chunk.checksum))
+                {
+                    return fail("commit_object chunk checksum must be a 64-char SHA256 hex");
+                }
+                if (!chunk.pg_id.has_value())
+                {
+                    return fail("commit_object chunk pg_id is required");
+                }
+                expected_offset += chunk.size;
+            }
+            if (expected_offset != commit.size)
+            {
+                return fail("commit_object chunk sizes must sum to object size");
+            }
+            return true;
+        }
+    } // namespace
+
     bool ValidateMetadataCommand(const MetadataCommand &command, std::string *error)
     {
         if (command.request_id.empty())
@@ -1480,7 +1750,7 @@ namespace raftdemo
                     }
                     return false;
                 }
-                return true;
+                return ValidateCommitObjectPayload(*command.commit_object, error);
             case MetadataCommandType::kAbortObject:
                 if (!command.abort_object.has_value())
                 {
@@ -1618,6 +1888,19 @@ namespace raftdemo
         }
     }
 
+    namespace
+    {
+        template <typename T>
+        std::string OptionalFingerprintToken(const std::optional<T> &value)
+        {
+            if (!value.has_value())
+            {
+                return "-";
+            }
+            return std::to_string(*value);
+        }
+    } // namespace
+
     std::string ComputeMetadataCommandFingerprint(const MetadataCommand &command)
     {
         std::ostringstream oss;
@@ -1671,14 +1954,18 @@ namespace raftdemo
                     << record.etag << '|'
                     << ObjectStateToString(record.state) << '|'
                     << record.create_time << '|'
-                    << JoinEscaped(std::vector<std::string>{});
+                    << JoinEscaped(std::vector<std::string>{}) << '|'
+                    << OptionalFingerprintToken(record.manifest_version) << '|'
+                    << OptionalFingerprintToken(record.chunk_size) << '|'
+                    << OptionalFingerprintToken(record.hash_version) << '|'
+                    << OptionalFingerprintToken(record.map_epoch);
                 for (const ChunkRef &chunk : record.chunks)
                 {
                     oss << '|'
                         << chunk.chunk_id << '@'
                         << chunk.offset << '@'
                         << chunk.size << '@'
-                        << JoinEscaped(chunk.replica_nodes) << '@'
+                        << OptionalFingerprintToken(chunk.pg_id) << '@'
                         << chunk.checksum;
                 }
                 break;
@@ -1693,6 +1980,10 @@ namespace raftdemo
                     << commit.version << '|'
                     << commit.size << '|'
                     << commit.etag << '|'
+                    << OptionalFingerprintToken(commit.manifest_version) << '|'
+                    << OptionalFingerprintToken(commit.chunk_size) << '|'
+                    << OptionalFingerprintToken(commit.hash_version) << '|'
+                    << OptionalFingerprintToken(commit.map_epoch) << '|'
                     << commit.chunks.size();
                 for (const ChunkRef &chunk : commit.chunks)
                 {
@@ -1700,11 +1991,12 @@ namespace raftdemo
                         << chunk.chunk_id << '@'
                         << chunk.offset << '@'
                         << chunk.size << '@'
-                        << JoinEscaped(chunk.replica_nodes) << '@'
+                        << OptionalFingerprintToken(chunk.pg_id) << '@'
                         << chunk.checksum;
                 }
                 break;
             }
+
             case MetadataCommandType::kAbortObject:
                 oss << '|'
                     << command.abort_object->bucket << '|'

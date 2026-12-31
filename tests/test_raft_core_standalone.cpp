@@ -1,10 +1,12 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -20,7 +22,7 @@ namespace raftdemo
     {
       std::uint64_t index{0};
       std::uint64_t term{0};
-      std::string payload;
+      std::vector<std::uint8_t> payload;
     };
 
     // 纯测试状态机：不包含任何业务语义，只记录收到的应用序列。
@@ -29,14 +31,18 @@ namespace raftdemo
     public:
       ApplyResult Apply(std::uint64_t index,
                         std::uint64_t term,
-                        const std::string &command_data) override
+                        std::span<const std::uint8_t> command_data) override
       {
-        if (command_data == "__raft_internal_noop__")
+        const std::string_view noop_marker = "__raft_internal_noop__";
+        if (command_data.size() == noop_marker.size() &&
+            std::equal(command_data.begin(), command_data.end(), noop_marker.begin()))
         {
           return {true, "ok"};
         }
         std::lock_guard<std::mutex> lk(mu_);
-        records_.push_back(AppliedRecord{index, term, command_data});
+        records_.push_back(AppliedRecord{
+            index, term,
+            std::vector<std::uint8_t>(command_data.begin(), command_data.end())});
         return {true, "ok"};
       }
 
@@ -153,12 +159,16 @@ namespace raftdemo
       std::shared_ptr<RaftNode> leader;
       ASSERT_TRUE(WaitForLeader(nodes, &leader, std::chrono::seconds(8)));
 
-      std::vector<std::string> payloads;
+      auto make_payload = [](const std::string &text)
+      {
+        return std::vector<std::uint8_t>(text.begin(), text.end());
+      };
+      std::vector<std::vector<std::uint8_t>> payloads;
       std::string binary_payload("\x00", 1);
       binary_payload += "opaque-payload-one";
-      payloads.push_back(binary_payload);
-      payloads.emplace_back("opaque|payload|two");
-      payloads.emplace_back("third-non-metadata-payload");
+      payloads.push_back(make_payload(binary_payload));
+      payloads.push_back(make_payload("opaque|payload|two"));
+      payloads.push_back(make_payload("third-non-metadata-payload"));
 
       for (const auto &payload : payloads)
       {
@@ -227,7 +237,7 @@ namespace raftdemo
       ASSERT_EQ(node->GetStatusSnapshot().role, "Leader");
 
       Command command;
-      command.payload = "opaque-payload-without-state-machine";
+      command.payload = {'o', 'p', 'a', 'q', 'u', 'e'};
       const ProposeResult result = node->Propose(command);
       EXPECT_EQ(result.status, ProposeStatus::kInvalidCommand);
       EXPECT_NE(result.message.find("state machine"), std::string::npos) << result.message;

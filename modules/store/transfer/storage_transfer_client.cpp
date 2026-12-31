@@ -2,7 +2,6 @@
 
 #include "store/node/storage_node_client.h"
 
-#include "store/transfer/object_transfer.h"
 
 #include <algorithm>
 #include <chrono>

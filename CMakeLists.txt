@@ -451,18 +451,10 @@ set(RAFT_STORAGE_MODULE_SOURCES
   modules/store/chunk/local_disk_chunk_store.cpp
   modules/store/io/durable_file.cpp
   modules/store/index/chunk_index.cpp
-  modules/store/maintenance/garbage_collector.cpp
-  modules/store/maintenance/gc_task_store.cpp
-  modules/store/maintenance/rebalance_manager.cpp
-  modules/store/maintenance/repair_manager.cpp
-  modules/store/maintenance/scrub_manager.cpp
   modules/store/node/storage_node_client.cpp
   modules/store/node/storage_node_registry.cpp
   modules/store/node/storage_node_service.cpp
-  modules/store/placement/placement_manager.cpp
-  modules/store/placement/replica_policy.cpp
   modules/store/runtime/storage_executor.cpp
-  modules/store/upload/upload_coordinator.cpp
 )
 
 # 008 规划模块占位：
@@ -482,7 +474,7 @@ set(RAFT_008_PLANNED_CORE_SOURCES
   modules/store/raft/data_command.cpp
   modules/store/raft/data_state_machine.cpp
   modules/store/raft/data_group_write_gateway.cpp
-  modules/store/transfer/object_transfer.cpp
+  modules/store/transfer/transfer_types.cpp
   modules/store/transfer/metadata_transfer_client.cpp
   modules/store/transfer/storage_transfer_client.cpp
   modules/store/transfer/pg_object_transfer.cpp

@@ -16,7 +16,7 @@ namespace
         chunk.chunk_id = std::move(id);
         chunk.offset = offset;
         chunk.size = 4096;
-        chunk.replica_nodes = {"node-a", "node-b"};
+        chunk.pg_id = 0U;
         chunk.checksum = "sha256:chunk";
         return chunk;
     }
