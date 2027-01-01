@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "rdma/rdma_transport.h"
+#include "store/transfer/storage_transfer_client.h"
 
 #include "rdma.pb.h"
 
@@ -2181,6 +2182,241 @@ namespace
     }
 
 #endif
+
+    class RecordingFallbackStorageClient final : public storedemo::StorageTransferClient
+    {
+    public:
+        storedemo::StorageTransferWriteResult WriteChunk(
+            const storedemo::StorageTransferWriteRequest &request) override
+        {
+            ++write_calls;
+            last_write_request = request;
+            auto result = write_result;
+            result.target = request.target;
+            return result;
+        }
+
+        storedemo::StorageTransferReadResult ReadChunk(
+            const storedemo::StorageTransferReadRequest &request) override
+        {
+            ++read_calls;
+            last_read_request = request;
+            auto result = read_result;
+            result.target = request.target;
+            return result;
+        }
+
+        int write_calls{0};
+        int read_calls{0};
+        storedemo::StorageTransferWriteResult write_result;
+        storedemo::StorageTransferReadResult read_result;
+        storedemo::StorageTransferWriteRequest last_write_request;
+        storedemo::StorageTransferReadRequest last_read_request;
+    };
+
+    class ScriptedRdmaWriteTransport final : public storedemo::StorageRdmaWriteTransport
+    {
+    public:
+        storedemo::StorageRdmaWriteAttempt WriteChunkAttempt(
+            const storedemo::StorageTransferWriteRequest &request,
+            const std::string &rdma_endpoint) override
+        {
+            ++attempt_calls;
+            last_request = request;
+            last_endpoint = rdma_endpoint;
+            return next_attempt;
+        }
+
+        int attempt_calls{0};
+        storedemo::StorageRdmaWriteAttempt next_attempt;
+        storedemo::StorageTransferWriteRequest last_request;
+        std::string last_endpoint;
+    };
+
+    storedemo::StorageTransferWriteRequest MakePreferredWriteRequest(
+        const std::string &request_id,
+        const std::string &endpoint)
+    {
+        storedemo::StorageTransferWriteRequest request;
+        request.request_id = request_id;
+        request.target.node_id = "store-1";
+        request.target.endpoint = endpoint;
+        request.identity.chunk_id = "obj~1~0";
+        request.identity.object_id = "obj";
+        request.identity.version = 1;
+        request.identity.chunk_index = 0;
+        request.expected_size = 4;
+        request.expected_checksum.value = "abcdef0123456789";
+        request.expected_checksum.algorithm = storedemo::ChunkChecksumAlgorithm::kSha256;
+        request.payload = "data";
+        return request;
+    }
+
+    TEST(RdmaTransportContractTest, PreferredRdmaFallsBackOnlyBeforeTransfer)
+    {
+        auto fallback = std::make_shared<RecordingFallbackStorageClient>();
+        fallback->write_result.status = storedemo::StorageNodeStatusCode::kOk;
+        fallback->write_result.durable = true;
+        fallback->write_result.already_exists = false;
+
+        auto preferred = std::make_shared<ScriptedRdmaWriteTransport>();
+        const auto client = storedemo::CreatePreferredStorageTransferClient(
+            preferred, fallback, 1000);
+        ASSERT_NE(client, nullptr);
+
+        const auto request =
+            MakePreferredWriteRequest("preferred-fallback", "127.0.0.1:7301");
+
+        // not_started：连接/传输尚未开始，允许回退。
+        preferred->next_attempt = {};
+        preferred->next_attempt.state =
+            storedemo::StorageTransferAttemptState::kNotStarted;
+        preferred->next_attempt.result.status =
+            storedemo::StorageNodeStatusCode::kNodeUnavailable;
+        preferred->next_attempt.result.error_detail = "rdma not connected";
+        auto result = client->WriteChunk(request);
+        EXPECT_TRUE(result.ok() && result.durable);
+        EXPECT_EQ(fallback->write_calls, 1);
+        EXPECT_EQ(preferred->attempt_calls, 1);
+        EXPECT_EQ(preferred->last_endpoint, "127.0.0.1:8301");
+
+        // rejected_before_transfer：临时 pool 耗尽、slot 容量不足、远端 buffer /
+        // RDMA 资源不足等“数据操作开始前”的明确拒绝，允许回退。
+        const std::vector<std::string> pre_transfer_errors = {
+            "temporary slot pool exhausted",
+            "no assigned slot has sufficient capacity",
+            "remote buffer shortage before posting RDMA WRITE"};
+        for (const auto &error : pre_transfer_errors)
+        {
+            preferred->next_attempt = {};
+            preferred->next_attempt.state =
+                storedemo::StorageTransferAttemptState::kRejectedBeforeTransfer;
+            preferred->next_attempt.result.status =
+                storedemo::StorageNodeStatusCode::kOverloaded;
+            preferred->next_attempt.result.error_detail = error;
+            result = client->WriteChunk(request);
+            EXPECT_TRUE(result.ok()) << error;
+        }
+        EXPECT_EQ(fallback->write_calls, 4);
+        EXPECT_EQ(preferred->attempt_calls, 4);
+        EXPECT_EQ(std::string(storedemo::ToString(
+                      storedemo::StorageTransferAttemptState::kNotStarted)),
+                  "not_started");
+    }
+
+    TEST(RdmaTransportContractTest, PreferredRdmaNeverFallsBackAfterTransfer)
+    {
+        auto fallback = std::make_shared<RecordingFallbackStorageClient>();
+        fallback->write_result.status = storedemo::StorageNodeStatusCode::kOk;
+        fallback->write_result.durable = true;
+
+        // durable_success：成功由 RDMA/Store 确认，不得再调用 fallback。
+        auto durable = std::make_shared<ScriptedRdmaWriteTransport>();
+        durable->next_attempt.state =
+            storedemo::StorageTransferAttemptState::kDurableSuccess;
+        durable->next_attempt.result.status = storedemo::StorageNodeStatusCode::kOk;
+        durable->next_attempt.result.durable = true;
+        auto client = storedemo::CreatePreferredStorageTransferClient(
+            durable, fallback, 0);
+        const auto request =
+            MakePreferredWriteRequest("preferred-durable", "127.0.0.1:7301");
+        auto result = client->WriteChunk(request);
+        EXPECT_TRUE(result.ok() && result.durable);
+        EXPECT_EQ(fallback->write_calls, 0);
+        EXPECT_EQ(durable->attempt_calls, 1);
+
+        // remote_state_uncertain：WRITE 已下发后失败/超时，禁止盲回退。
+        auto uncertain = std::make_shared<ScriptedRdmaWriteTransport>();
+        uncertain->next_attempt.state =
+            storedemo::StorageTransferAttemptState::kRemoteStateUncertain;
+        uncertain->next_attempt.result.status =
+            storedemo::StorageNodeStatusCode::kTimeout;
+        uncertain->next_attempt.result.error_detail =
+            "connection lost after posting RDMA WRITE";
+        client = storedemo::CreatePreferredStorageTransferClient(
+            uncertain, fallback, 0);
+        result = client->WriteChunk(request);
+        EXPECT_EQ(result.status, storedemo::StorageNodeStatusCode::kTimeout);
+        EXPECT_FALSE(result.ok());
+        EXPECT_EQ(fallback->write_calls, 0);
+        EXPECT_EQ(uncertain->attempt_calls, 1);
+
+        // failed：非法元数据/超系统上限/摘要不匹配/身份冲突等确定性失败不回退。
+        const std::vector<storedemo::StorageNodeStatusCode> definitive_errors = {
+            storedemo::StorageNodeStatusCode::kInvalidArgument,
+            storedemo::StorageNodeStatusCode::kChecksumMismatch,
+            storedemo::StorageNodeStatusCode::kConflict};
+        for (const auto status : definitive_errors)
+        {
+            auto failed = std::make_shared<ScriptedRdmaWriteTransport>();
+            failed->next_attempt.state =
+                storedemo::StorageTransferAttemptState::kFailed;
+            failed->next_attempt.result.status = status;
+            failed->next_attempt.result.error_detail = "definitive failure";
+            client = storedemo::CreatePreferredStorageTransferClient(
+                failed, fallback, 0);
+            result = client->WriteChunk(request);
+            EXPECT_EQ(result.status, status);
+            EXPECT_FALSE(result.ok());
+            EXPECT_EQ(fallback->write_calls, 0);
+            EXPECT_EQ(failed->attempt_calls, 1);
+        }
+    }
+
+    TEST(RdmaTransportContractTest, PreferredRdmaDerivesEndpointAndKeepsReadsOnGrpc)
+    {
+        auto fallback = std::make_shared<RecordingFallbackStorageClient>();
+        fallback->write_result.status = storedemo::StorageNodeStatusCode::kOk;
+        fallback->write_result.durable = true;
+        fallback->read_result.status = storedemo::StorageNodeStatusCode::kOk;
+        fallback->read_result.payload = "read-from-grpc";
+
+        auto preferred = std::make_shared<ScriptedRdmaWriteTransport>();
+        preferred->next_attempt.state =
+            storedemo::StorageTransferAttemptState::kNotStarted;
+        const auto client = storedemo::CreatePreferredStorageTransferClient(
+            preferred, fallback, 1000);
+
+        // 带方括号的 IPv6 host 保留方括号，仅端口加偏移。
+        const auto ipv6_request =
+            MakePreferredWriteRequest("preferred-ipv6", "[::1]:7301");
+        const auto write_result = client->WriteChunk(ipv6_request);
+        EXPECT_TRUE(write_result.ok());
+        EXPECT_EQ(preferred->last_endpoint, "[::1]:8301");
+
+        // 无法解析的目标 endpoint 不调用 RDMA 尝试，直接回退。
+        const int tries_before = preferred->attempt_calls;
+        const auto invalid_result = client->WriteChunk(
+            MakePreferredWriteRequest("preferred-invalid-endpoint", "no-port"));
+        EXPECT_TRUE(invalid_result.ok());
+        EXPECT_EQ(preferred->attempt_calls, tries_before);
+        EXPECT_EQ(fallback->write_calls, 2);
+
+        // 读路径不启用 RDMA，始终走 fallback。
+        storedemo::StorageTransferReadRequest read_request;
+        read_request.request_id = "preferred-read";
+        read_request.target.node_id = "store-1";
+        read_request.target.endpoint = "127.0.0.1:7301";
+        read_request.identity.chunk_id = "obj~1~0";
+        const auto read_result = client->ReadChunk(read_request);
+        EXPECT_TRUE(read_result.ok());
+        EXPECT_EQ(read_result.payload, "read-from-grpc");
+        EXPECT_EQ(fallback->read_calls, 1);
+    }
+
+    TEST(RdmaTransportContractTest, DeriveRdmaEndpointRejectsInvalidInputs)
+    {
+        EXPECT_EQ(storedemo::DeriveRdmaEndpoint("127.0.0.1:7301", 1000),
+                  std::optional<std::string>("127.0.0.1:8301"));
+        EXPECT_EQ(storedemo::DeriveRdmaEndpoint("[::1]:7301", 0),
+                  std::optional<std::string>("[::1]:7301"));
+        EXPECT_FALSE(storedemo::DeriveRdmaEndpoint("", 1000).has_value());
+        EXPECT_FALSE(storedemo::DeriveRdmaEndpoint("127.0.0.1", 1000).has_value());
+        EXPECT_FALSE(storedemo::DeriveRdmaEndpoint("127.0.0.1:0", 1000).has_value());
+        EXPECT_FALSE(storedemo::DeriveRdmaEndpoint("127.0.0.1:99999", 1000).has_value());
+        EXPECT_FALSE(storedemo::DeriveRdmaEndpoint("127.0.0.1:65000", 1000).has_value());
+        EXPECT_FALSE(storedemo::DeriveRdmaEndpoint("::1:7301", 1000).has_value());
+    }
 
 #if CQUPT_RDMA_CONTRACT_HAS_ASYNC_IMPL
 

@@ -1422,6 +1422,45 @@ namespace
         std::string chunk_id;
     };
 
+    class CountingRdmaWriteTransport final
+        : public storedemo::StorageRdmaWriteTransport
+    {
+    public:
+        storedemo::StorageRdmaWriteAttempt WriteChunkAttempt(
+            const storedemo::StorageTransferWriteRequest &request,
+            const std::string &rdma_endpoint) override
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++attempts_;
+            last_endpoint_ = rdma_endpoint;
+            storedemo::StorageRdmaWriteAttempt attempt;
+            attempt.state =
+                storedemo::StorageTransferAttemptState::kNotStarted;
+            attempt.result.target = request.target;
+            attempt.result.status =
+                storedemo::StorageNodeStatusCode::kNodeUnavailable;
+            attempt.result.error_detail = "rdma transport unavailable in test";
+            return attempt;
+        }
+
+        int attempts() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return attempts_;
+        }
+
+        std::string last_endpoint() const
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return last_endpoint_;
+        }
+
+    private:
+        mutable std::mutex mutex_;
+        int attempts_{0};
+        std::string last_endpoint_;
+    };
+
     class RecordingStorageClient final : public storedemo::StorageTransferClient
     {
     public:
@@ -2098,10 +2137,16 @@ namespace
                     listed.result.Ok() && listed.records.empty();
             });
 
+        auto rdma_transport = std::make_shared<CountingRdmaWriteTransport>();
+        auto preferred_storage =
+            storedemo::CreatePreferredStorageTransferClient(
+                rdma_transport,
+                fixture.recording_storage(),
+                1000);
         storedemo::PgObjectTransfer transfer(
             fixture.monitor().client_ptr(),
             metadata,
-            fixture.recording_storage());
+            preferred_storage);
         const auto result = transfer.Upload(
             {.request_id = "us2-upload-10m",
              .cluster_id = kClusterId,
@@ -2120,6 +2165,15 @@ namespace
         EXPECT_EQ(result.commit_attempts, 1U);
         EXPECT_EQ(metadata->CreateWritePlanCalls(), 1);
         EXPECT_EQ(metadata->CommitCalls(), 1);
+        // US4/T017：preferred RDMA 在未开始数据操作时回退 gRPC，对象仍只按 durable
+        // 写结果计数并走原 CommitObject 可见性边界。
+        EXPECT_EQ(rdma_transport->attempts(), 3);
+        const auto recorded_writes = fixture.recording_storage()->writes();
+        ASSERT_EQ(recorded_writes.size(), 3U);
+        const auto expected_rdma_endpoint =
+            storedemo::DeriveRdmaEndpoint(recorded_writes.back().endpoint, 1000);
+        ASSERT_TRUE(expected_rdma_endpoint.has_value());
+        EXPECT_EQ(rdma_transport->last_endpoint(), *expected_rdma_endpoint);
 
         const auto commits = metadata->Commits();
         ASSERT_EQ(commits.size(), 1U);

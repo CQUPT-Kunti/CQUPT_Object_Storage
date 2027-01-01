@@ -12,7 +12,7 @@
 | Stage 1 — Minimal Async RpcChannel + RDMA Connection | T004、T006、T007 完成；**T005 待实现** | 部分 | `rdma_transport_linux.cpp` 仍为占位，仅声明后端可用，尚未实现 `librdmacm`/`libibverbs` 真实连接与 CQ 线程；Stage 1 gate 未通过 |
 | Stage 2 — Pull Durable Write | T008–T010 | 完成 | `RdmaMemoryRegion`、`storage_rdma_service` Pull/持久化确认 |
 | Stage 3 — Push V1 | T011–T013 | 完成 | `ClientSlotPool`/`RemoteSlotMap`、Push 异步处理与 durable ACK 测试 |
-| Stage 4 — Preferred RDMA + Safe Fallback | T014–T017 | 未开始 | 回退状态机与客户端接线待做 |
+| Stage 4 — Preferred RDMA + Safe Fallback | T014–T017 | 完成 | 显式五状态 `StorageTransferAttemptState`、`StorageRdmaWriteTransport` 接口、preferred 装饰器/工厂、`DeriveRdmaEndpoint`、storage_client 配置键 `store.rdma_preferred`/`store.rdma_port_offset` 与 `rdma_core` 链接；真实 RDMA Push 传输仍待 T005（当前显式 `not_started` 回退 gRPC） |
 | Stage 5 — Client RemoteSlotMap | T018–T019 | 未开始 | 现有 Stage 3 mirror 待硬化 |
 | Final Validation | T020–T021 | 未开始 | 文档与全量回归 |
 

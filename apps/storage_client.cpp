@@ -57,6 +57,8 @@ namespace
         std::uint32_t max_backoff_ms{50};
         bool transfer_wait_for_ready{false};
         bool view_wait_for_ready{false};
+        bool prefer_rdma{false};
+        std::uint32_t rdma_port_offset{0};
     };
 
     class ClientConfigError final : public std::runtime_error
@@ -667,6 +669,23 @@ namespace
                 value.has_value())
             {
                 config.view_wait_for_ready = *value;
+            }
+            if (const auto value =
+                    ExtractBoolFromSection(store_section, "rdma_preferred");
+                value.has_value())
+            {
+                config.prefer_rdma = *value;
+            }
+            if (const auto value =
+                    ExtractUnsignedFromSection(store_section, "rdma_port_offset");
+                value.has_value())
+            {
+                if (*value > 65535U)
+                {
+                    throw ClientConfigError(
+                        "config rdma_port_offset must be less than or equal to 65535");
+                }
+                config.rdma_port_offset = static_cast<std::uint32_t>(*value);
             }
 
             if (config.upload_concurrency < 1)
@@ -1583,7 +1602,32 @@ namespace
         client_config.max_backoff_ms = config.max_backoff_ms;
         client_config.grpc_message_limit_bytes =
             storedemo::kProductionChunkSizeBytes + (1024ULL * 1024ULL);
+        client_config.prefer_rdma = config.prefer_rdma;
+        client_config.rdma_port_offset =
+            static_cast<std::uint16_t>(config.rdma_port_offset);
         return client_config;
+    }
+
+    [[nodiscard]] std::shared_ptr<storedemo::StorageTransferClient>
+    CreateStorageTransferClientForConfig(const ClientConfig &config)
+    {
+        std::shared_ptr<storedemo::StorageTransferClient> fallback =
+            storedemo::CreateGrpcStorageTransferClient(
+                MakeStorageTransferClientConfig(config));
+#if defined(CQUPT_RDMA_ENABLED) && CQUPT_RDMA_ENABLED
+        if (!config.prefer_rdma)
+        {
+            return fallback;
+        }
+        // RDMA Push 真实传输由 T005 接入；preferred 为空时按 not_started 显式回退 gRPC。
+        return storedemo::CreatePreferredStorageTransferClient(
+            nullptr,
+            std::move(fallback),
+            static_cast<std::uint16_t>(config.rdma_port_offset));
+#else
+        // CQUPT_RDMA=OFF：不建立 preferred 装饰器，直接沿用 gRPC 路径。
+        return fallback;
+#endif
     }
 
     [[nodiscard]] int RunUpload(const ParsedArgs &args,
@@ -1600,8 +1644,7 @@ namespace
         storedemo::PgObjectTransfer transfer(
             CreateViewClient(config),
             CreateMetadataClientSeed(config),
-            storedemo::CreateGrpcStorageTransferClient(
-                MakeStorageTransferClientConfig(config)));
+            CreateStorageTransferClientForConfig(config));
         const storedemo::PgUploadResult result = transfer.Upload(
             {.request_id = request_id,
              .cluster_id = config.cluster_id,

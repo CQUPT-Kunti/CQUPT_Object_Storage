@@ -560,6 +560,13 @@ raft_add_optional_app_target(storage_client
   storage_node_proto
 )
 
+if(TARGET storage_client)
+  target_link_libraries(storage_client
+    PRIVATE
+      rdma_core
+  )
+endif()
+
 raft_add_optional_app_target(storage_bench
   apps/storage_bench.cpp
 )

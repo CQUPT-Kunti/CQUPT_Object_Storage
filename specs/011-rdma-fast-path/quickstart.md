@@ -8,7 +8,7 @@ BUILD_DIR=/media/yangjilei/Elements/yjl/CQUPT_Raft
 
 工程约定：4 核构建/运行使用 `TMPDIR=$BUILD_DIR/tmp taskset -c 0-3`；涉及 gRPC 的测试运行前移除代理变量（`env -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy`）。
 
-Current progress (2027-01-01): Stage 0、Stage 2、Stage 3 已完成；Stage 1 的 T005（`modules/rdma/rdma_transport_linux.cpp` 真实 `librdmacm`/`libibverbs` 连接与 CQ 线程）尚未实现；Stage 4、Stage 5 未开始。详见 `tasks.md`。
+Current progress (2027-01-01): Stage 0、Stage 2、Stage 3、Stage 4 已完成；Stage 1 的 T005（`modules/rdma/rdma_transport_linux.cpp` 真实 `librdmacm`/`libibverbs` 连接与 CQ 线程）尚未实现；Stage 5 未开始。Stage 4 的 storage_client 配置键为 `store.rdma_preferred`（bool）与 `store.rdma_port_offset`（0..65535）；在 T005 完成前 preferred 模式以 `not_started` 显式回退 gRPC。详见 `tasks.md`。
 
 ## Stage 0 — Build Boundary
 

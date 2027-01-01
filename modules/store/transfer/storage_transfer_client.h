@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <grpcpp/grpcpp.h>
 
@@ -60,6 +61,34 @@ namespace storedemo
         std::string leader_endpoint;
     };
 
+    enum class StorageTransferAttemptState : std::uint8_t
+    {
+        kNotStarted = 1,
+        kRejectedBeforeTransfer = 2,
+        kRemoteStateUncertain = 3,
+        kFailed = 4,
+        kDurableSuccess = 5,
+    };
+
+    const char *ToString(StorageTransferAttemptState state);
+
+    // Preferred RDMA 写尝试的结果：显式 attempt state + 既有写结果。
+    struct StorageRdmaWriteAttempt
+    {
+        StorageTransferAttemptState state{StorageTransferAttemptState::kNotStarted};
+        StorageTransferWriteResult result;
+    };
+
+    // RDMA 写尝试的窄接口；实现只上报状态与结果，不自行回退 gRPC。
+    class StorageRdmaWriteTransport
+    {
+    public:
+        virtual ~StorageRdmaWriteTransport() = default;
+        virtual StorageRdmaWriteAttempt WriteChunkAttempt(
+            const StorageTransferWriteRequest &request,
+            const std::string &rdma_endpoint) = 0;
+    };
+
     struct StorageTransferReadRequest
     {
         // download 重试必须复用同一 request_id / chunk identity，便于诊断和幂等追踪。
@@ -97,6 +126,10 @@ namespace storedemo
         std::uint64_t grpc_message_limit_bytes{0};
         // 为空时默认使用 insecure channel credentials。
         std::shared_ptr<grpc::ChannelCredentials> channel_credentials;
+        // RDMA 优先写路径开关；只在存在 RDMA 写传输实现时生效。
+        bool prefer_rdma{false};
+        // MVP 规则：RDMA endpoint 端口 = gRPC endpoint 端口 + 该偏移。
+        std::uint16_t rdma_port_offset{0};
     };
 
     class StorageTransferClient
@@ -118,4 +151,15 @@ namespace storedemo
     // ViewNode discovery 或 upload/download 编排。
     std::shared_ptr<StorageTransferClient> CreateGrpcStorageTransferClient(
         StorageTransferClientConfig config = {});
+
+    // Preferred RDMA 装饰器：RDMA 尝试仅允许在 not_started /
+    // rejected_before_transfer 时回退 fallback（gRPC）；读路径始终走 fallback。
+    std::shared_ptr<StorageTransferClient> CreatePreferredStorageTransferClient(
+        std::shared_ptr<StorageRdmaWriteTransport> preferred,
+        std::shared_ptr<StorageTransferClient> fallback,
+        std::uint16_t rdma_port_offset = 0);
+
+    // 从 gRPC data endpoint 的主机 + 配置端口偏移推导 RDMA endpoint（MVP 桥接规则）。
+    std::optional<std::string> DeriveRdmaEndpoint(std::string_view grpc_endpoint,
+                                                  std::uint16_t port_offset);
 }

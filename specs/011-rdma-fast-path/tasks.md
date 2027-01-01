@@ -5,9 +5,10 @@
 
 ## Current Progress (2027-01-01)
 
-- 已完成：Stage 0（T001–T003）、Stage 2（T008–T010）、Stage 3（T011–T013，T012 对应提交 `28c8115`）。
+- 已完成：Stage 0（T001–T003）、Stage 2（T008–T010）、Stage 3（T011–T013，T012 对应提交 `28c8115`）、Stage 4（T014–T017）。
 - 部分完成：Stage 1 的 T004/T006/T007 已完成；**T005 待实现**（`modules/rdma/rdma_transport_linux.cpp` 仍为 17 行占位，未实现 `librdmacm`/`libibverbs` 连接、CQ 线程与 SEND/RECV 生命周期）。
-- 未开始：Stage 4（T014–T017）、Stage 5（T018–T019）、Final（T020–T021）。
+- 未开始：Stage 5（T018–T019）、Final（T020–T021）。
+- Stage 4 说明：`StorageRdmaWriteTransport`/preferred 装饰器/`DeriveRdmaEndpoint` 与 `storage_client` 配置接线已完成并用假传输覆盖五状态矩阵；真实 RDMA Push 传输仍待 T005（当前 `storage_client` 在 ON 构建下以空 preferred 走 `not_started` 显式回退 gRPC）。
 - 下一个任务：**T005**（Stage 1 收口，打通真实 RDMA 控制链后才具备 Stage 1 gate 证据）。
 
 ## Stage 0 — Build Boundary
@@ -53,10 +54,10 @@
 
 **Goal**: RDMA becomes the preferred write transport while gRPC remains a strictly safe fallback.
 
-- [ ] T014 [US4] Add the five-state fallback matrix to the focused RDMA and storage-transfer tests, including temporary pool exhaustion, unsuitable assigned slot capacity, remote-buffer/RDMA-resource shortage rejected before transfer, illegal system-size/metadata/protocol input, and failures immediately after posting the remote data operation.
-- [ ] T015 [US4] Add a minimal preferred-transport decorator/factory in `modules/store/transfer/storage_transfer_client.h/.cpp` that maps outcomes to `not_started`, `rejected_before_transfer`, `remote_state_uncertain`, `failed`, or `durable_success` and falls back only for the first two.
-- [ ] T016 [US4] Wire RDMA mode and host-plus-configured-port-offset derivation in the storage client/application configuration, link the existing `storage_client` target directly to `rdma_core`, and preserve existing View, Metadata, Raft, read, and gRPC contracts without adding an RDMA dependency to the Raft core.
-- [ ] T017 [US4] Verify object upload still records only durable replica results and calls the unchanged `CommitObject` boundary; add the smallest regression assertion to the existing object/storage transfer tests rather than duplicating orchestration.
+- [X] T014 [US4] Add the five-state fallback matrix to the focused RDMA and storage-transfer tests, including temporary pool exhaustion, unsuitable assigned slot capacity, remote-buffer/RDMA-resource shortage rejected before transfer, illegal system-size/metadata/protocol input, and failures immediately after posting the remote data operation.
+- [X] T015 [US4] Add a minimal preferred-transport decorator/factory in `modules/store/transfer/storage_transfer_client.h/.cpp` that maps outcomes to `not_started`, `rejected_before_transfer`, `remote_state_uncertain`, `failed`, or `durable_success` and falls back only for the first two.
+- [X] T016 [US4] Wire RDMA mode and host-plus-configured-port-offset derivation in the storage client/application configuration, link the existing `storage_client` target directly to `rdma_core`, and preserve existing View, Metadata, Raft, read, and gRPC contracts without adding an RDMA dependency to the Raft core.
+- [X] T017 [US4] Verify object upload still records only durable replica results and calls the unchanged `CommitObject` boundary; add the smallest regression assertion to the existing object/storage transfer tests rather than duplicating orchestration.
 
 **Stage gate**: All fallback matrix cases and existing gRPC storage-transfer tests pass.
 

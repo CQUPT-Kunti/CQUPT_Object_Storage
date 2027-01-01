@@ -621,4 +621,196 @@ namespace storedemo
         return std::make_shared<GrpcStorageTransferClient>(std::move(config));
     }
 
+    namespace
+    {
+        bool ParseHostPort(const std::string_view endpoint,
+                           std::string *host,
+                           std::uint16_t *port)
+        {
+            if (host == nullptr || port == nullptr || endpoint.empty())
+            {
+                return false;
+            }
+            const std::size_t colon = endpoint.rfind(':');
+            if (colon == std::string_view::npos || colon == 0 ||
+                colon + 1 >= endpoint.size())
+            {
+                return false;
+            }
+            const std::string_view host_view = endpoint.substr(0, colon);
+            if (host_view.size() <= 2 && host_view.front() == '[' &&
+                host_view.back() == ']')
+            {
+                return false;
+            }
+            const bool bracketed_ipv6 = host_view.front() == '[' &&
+                                        host_view.back() == ']';
+            if (!bracketed_ipv6 &&
+                host_view.find(':') != std::string_view::npos)
+            {
+                return false;
+            }
+            for (const char ch : host_view)
+            {
+                if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')
+                {
+                    return false;
+                }
+            }
+            std::uint32_t parsed_port = 0;
+            for (const char ch : endpoint.substr(colon + 1))
+            {
+                if (ch < '0' || ch > '9')
+                {
+                    return false;
+                }
+                parsed_port = parsed_port * 10U + static_cast<std::uint32_t>(ch - '0');
+                if (parsed_port > 65535U)
+                {
+                    return false;
+                }
+            }
+            if (parsed_port == 0U)
+            {
+                return false;
+            }
+            *host = std::string(host_view);
+            *port = static_cast<std::uint16_t>(parsed_port);
+            return true;
+        }
+
+        StorageTransferWriteResult MakeFallbackUnavailableWriteResult(
+            const StorageTransferWriteRequest &request,
+            std::string message)
+        {
+            StorageTransferWriteResult result;
+            result.status = StorageNodeStatusCode::kNodeUnavailable;
+            result.error_detail = std::move(message);
+            result.retryable = false;
+            result.target = request.target;
+            return result;
+        }
+
+        StorageTransferReadResult MakeFallbackUnavailableReadResult(
+            const StorageTransferReadRequest &request,
+            std::string message)
+        {
+            StorageTransferReadResult result;
+            result.status = StorageNodeStatusCode::kNodeUnavailable;
+            result.error_detail = std::move(message);
+            result.retryable = false;
+            result.target = request.target;
+            return result;
+        }
+
+        class PreferredStorageTransferClient final : public StorageTransferClient
+        {
+        public:
+            PreferredStorageTransferClient(
+                std::shared_ptr<StorageRdmaWriteTransport> preferred,
+                std::shared_ptr<StorageTransferClient> fallback,
+                const std::uint16_t rdma_port_offset)
+                : preferred_(std::move(preferred)),
+                  fallback_(std::move(fallback)),
+                  rdma_port_offset_(rdma_port_offset)
+            {
+            }
+
+            StorageTransferWriteResult WriteChunk(
+                const StorageTransferWriteRequest &request) override
+            {
+                if (preferred_ != nullptr)
+                {
+                    const auto rdma_endpoint =
+                        DeriveRdmaEndpoint(request.target.endpoint,
+                                           rdma_port_offset_);
+                    if (rdma_endpoint.has_value())
+                    {
+                        const StorageRdmaWriteAttempt attempt =
+                            preferred_->WriteChunkAttempt(request, *rdma_endpoint);
+                        switch (attempt.state)
+                        {
+                        case StorageTransferAttemptState::kDurableSuccess:
+                        case StorageTransferAttemptState::kFailed:
+                        case StorageTransferAttemptState::kRemoteStateUncertain:
+                            // 数据操作可能已经下发或已确定失败，禁止盲回退 gRPC。
+                            return attempt.result;
+                        case StorageTransferAttemptState::kNotStarted:
+                        case StorageTransferAttemptState::kRejectedBeforeTransfer:
+                            break;
+                        }
+                    }
+                }
+                if (fallback_ == nullptr)
+                {
+                    return MakeFallbackUnavailableWriteResult(
+                        request, "storage transfer fallback client is not configured");
+                }
+                return fallback_->WriteChunk(request);
+            }
+
+            StorageTransferReadResult ReadChunk(
+                const StorageTransferReadRequest &request) override
+            {
+                if (fallback_ == nullptr)
+                {
+                    return MakeFallbackUnavailableReadResult(
+                        request, "storage transfer fallback client is not configured");
+                }
+                return fallback_->ReadChunk(request);
+            }
+
+        private:
+            std::shared_ptr<StorageRdmaWriteTransport> preferred_;
+            std::shared_ptr<StorageTransferClient> fallback_;
+            std::uint16_t rdma_port_offset_{0};
+        };
+    } // namespace
+
+    const char *ToString(const StorageTransferAttemptState state)
+    {
+        switch (state)
+        {
+        case StorageTransferAttemptState::kNotStarted:
+            return "not_started";
+        case StorageTransferAttemptState::kRejectedBeforeTransfer:
+            return "rejected_before_transfer";
+        case StorageTransferAttemptState::kRemoteStateUncertain:
+            return "remote_state_uncertain";
+        case StorageTransferAttemptState::kFailed:
+            return "failed";
+        case StorageTransferAttemptState::kDurableSuccess:
+            return "durable_success";
+        }
+        return "unknown";
+    }
+
+    std::optional<std::string> DeriveRdmaEndpoint(
+        const std::string_view grpc_endpoint,
+        const std::uint16_t port_offset)
+    {
+        std::string host;
+        std::uint16_t port = 0;
+        if (!ParseHostPort(grpc_endpoint, &host, &port))
+        {
+            return std::nullopt;
+        }
+        const std::uint32_t derived_port =
+            static_cast<std::uint32_t>(port) + static_cast<std::uint32_t>(port_offset);
+        if (derived_port == 0U || derived_port > 65535U)
+        {
+            return std::nullopt;
+        }
+        return host + ":" + std::to_string(derived_port);
+    }
+
+    std::shared_ptr<StorageTransferClient> CreatePreferredStorageTransferClient(
+        std::shared_ptr<StorageRdmaWriteTransport> preferred,
+        std::shared_ptr<StorageTransferClient> fallback,
+        const std::uint16_t rdma_port_offset)
+    {
+        return std::make_shared<PreferredStorageTransferClient>(
+            std::move(preferred), std::move(fallback), rdma_port_offset);
+    }
+
 } // namespace storedemo
