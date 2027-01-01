@@ -284,12 +284,81 @@ env -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy \
 - 测试夹具说明：4 MiB 大块集群使用更宽松的选举/心跳/RPC 超时（election 1200–2000 ms、heartbeat 100 ms、rpc_deadline 3000 ms），数据面 gRPC server 收发上限 `max_chunk_bytes + 1 MiB`。
 - 已知限制：Manifest v2 的完整结构校验矩阵（V1–V13）与双格式下载路由属于 US3（T016–T020）；本阶段 `GetObjectManifest` 映射已透传 `pg_id` 与 4 个 manifest 字段但不追加本地校验。
 
-### 11.3 Phase 7 全量回归
+### 11.3 Phase 7 全量回归（2027-01-01）
 
-_待 Phase 7 全量回归后补充。_
+环境：4 核（`taskset -c 0-3`，并行 4），构建目录 `/media/yangjilei/Elements/yjl/CQUPT_Raft`；运行测试前移除 `HTTP_PROXY/http_proxy/HTTPS_PROXY/https_proxy`。
+
+构建：
+
+```bash
+TMPDIR=/media/yangjilei/Elements/yjl/CQUPT_Raft/tmp taskset -c 0-3   cmake --build /media/yangjilei/Elements/yjl/CQUPT_Raft -j 4
+# PASS（增量 5s，无待编译目标）
+
+TMPDIR=/media/yangjilei/Elements/yjl/CQUPT_Raft/tmp taskset -c 0-3   cmake --build /media/yangjilei/Elements/yjl/CQUPT_Raft   --target view_node_app metadata_node_app storage_node_app storage_client -j 4
+# PASS（四个 app 目标均最新）
+```
+
+测试（各自独立运行、串行）：
+
+```bash
+cd /media/yangjilei/Elements/yjl/CQUPT_Raft/tests
+env -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy   TMPDIR=/media/yangjilei/Elements/yjl/CQUPT_Raft/tmp   taskset -c 0-3 ./<test-binary> --gtest_color=no
+```
+
+| 测试 | 通过数 | 耗时 | 结果 |
+| ---- | ---- | ---- | ---- |
+| `test_data_raft`（014 新增） | 13 | 27s | PASS |
+| `test_pg_layout`（013） | 8 | <1s | PASS |
+| `test_monitor_pg`（013） | 21 | 3s | PASS |
+| `test_raft_wal_hardstate`（012） | 10 | 1s | PASS |
+| `test_raft_replication_concurrency`（012） | 7 | 5s | PASS |
+| `test_raft_multi_group`（012） | 6 | 2s | PASS |
+| `test_raft_snapshot_stage6`（012） | 6 | <1s | PASS |
+| `test_raft_membership_stage7`（012） | 6 | 16s | PASS |
+| `test_raft_mock_meta_data`（012） | 4 | 1s | PASS |
+| `test_metadata_client_scenario`（012） | 23 | 8s | PASS |
+
+合计 104 项全部通过（014 新测试 13 + 013 29 + 012 62）。
+
+- `test_data_raft` 覆盖：`DataCommand` 编解码/拒绝矩阵、`DataStateMachine` Apply/快照门禁、3 节点真实 `PgGroupHost` 写链路、Client 单发上传与可见性、Failover 重试、US4 快照+WAL 后缀重启恢复。
+- `test_monitor_pg` 由 22 调整为 21：旧占位状态机 `PgPlaceholderStateMachine`（`PGPH1`）无生产用途已删除，其对应测试同步移除；其余 `PgGroupHost`/Store 组集成测试保持通过。
+- 013 原有 30 项中的 upload/placement/GC/scrub 旧链路测试随旧格式与旧传输清理一并删除（用户明确要求全面 PG 化、删除废弃代码）；保留 `test_pg_layout` 8 项与 `test_monitor_pg` 21 项，后续 GC/scrub 需按 PG 模型重做。
+- 已知限制：`test_raft_membership_stage7` 偶发时序抖动（本次通过）；`metadata_failover` 成员变更失败用例偶发时序问题，不在 T023 回归清单；依赖 `tests/test_file/test_file.deb` fixture 的 `storage_*_chunk_contract` 因仓库缺 fixture 不纳入本次回归。
+- A09/B12 有效发送倍数 = 1 证据（`tests/test_data_raft.cpp`）：
+  - `DataRaftUs2Test.SingleFlightUploadTenMiBCommitsAndBecomesVisible`：3 块 10 MiB 对象断言 `write_chunk_attempts == 3`、`write_chunk_retries == 0`、`commit_attempts == 1`、`CreateWritePlanCalls() == 1`、`CommitCalls() == 1` —— 每块仅 1 次写请求，三副本下有效发送倍数 = 1（旧扇出为 3）。
+  - `DataRaftUs2Test.MetaCommitFailureKeepsObjectInvisible` 与 `DataRaftUs2Test.RetriesWhenNoLeaderReportedInitially`：`write_chunk_attempts == 1`、`write_chunk_retries == 0`，后者 `writes.size() == 1` 且目标为 PG 当前 Leader 的 `node_id` 与 `data_endpoint`。
+- 清理：构建目录 `tests/` 下本次回归产生的临时输出目录（`raft_test_data`、`metadata_client_scenario_outputs`、`metadata_node_app_scenario_outputs`、`metadata_node_app_scenarios`）已删除；构建目录中的测试二进制保留。
 
 ---
 
-## 12. 015 / 011 交接（T024，Phase 7 填写）
+## 12. 015 / 011 交接（T024）
 
-_待 Phase 7 完成后补充。_
+### 12.1 014 已交付边界
+
+- 纯 Raft Core 未改动：`modules/raft/` 除 `metadata_app/` 外无 `DataCommand`/`DataStateMachine`/`DataGroupWriteGateway`/`PgGroupHost`/`pg_id` 业务符号。
+- 单格式：Manifest 仅接受 PG_V2（`manifest_version=1`、`chunk_size>0`、`hash_version=1`、`map_epoch>=1`、`chunk_id=object_id~version~index`、64 位 SHA256、每块 `pg_id` 必填）；Meta 快照 v3；`ChunkRef` 已移除 `replica_nodes`。
+- 旧传输代码已删除：`ObjectTransfer`、`UploadCoordinator`、`placement`、`maintenance`（GC/scrub/rebalance/repair）及旧测试；共享类型/校验和状态落在 `modules/store/transfer/transfer_types.{h,cpp}`。**旧 ObjectTransfer 扇出代码清理已完成，不再是 015/011 遗留项。**
+
+### 12.2 015 可复用的 014 接口
+
+| 关注点 | 入口/类型 | 说明 |
+| ---- | ---- | ---- |
+| Client 上传/下载 | `storedemo::PgObjectTransfer`（`modules/store/transfer/pg_object_transfer.h`） | `Upload(PgUploadRequest)` / `Download(PgDownloadRequest)`；上传每块只发 PG 当前 Leader 一次；`PgUploadResult{write_chunk_attempts, write_chunk_retries, commit_attempts, prepared_chunks, committed_chunks, ...}`；`PgDownloadResult{checksum_verified, read_chunk_attempts, ...}`；`PgObjectTransferConfig{max_route_attempts=8, max_write_attempts=4, max_read_attempts=4, retry_backoff=20ms}` |
+| 数据命令 | `storedemo::DataCommand`（`modules/store/raft/data_command.h`） | 二进制 payload：`encoding_version=1`、`type=kWriteChunk(1)`、`request_id`（≤128B）、`ChunkIdentity`、`expected_size`、`expected_checksum`（value ≤128B）、`payload`（≤`max_chunk_bytes`）；头部上限 4096B；`EncodeDataCommand/DecodeDataCommand` 返回 `DataCommandDecodeStatus` |
+| 写入入口/确认 | `storedemo::DataGroupWriteGateway::WriteChunk`（`modules/store/raft/data_group_write_gateway.h`） | 返回 `DataWriteOutcome{status, error_detail, pg_id, group_id, log_index, term, size, checksum, durable, already_exists, leader_store_id, leader_endpoint}`；校验/Leader 检查/幂等与冲突判断都在网关，落盘只发生在 `DataStateMachine::Apply` |
+| 写确认三阶段 | `StorageNodeService::WriteChunk` / `proto/storage_node.proto` `WriteChunkResponse` | 网络传输完成（RPC 返回）→ Raft 提交（`log_index`/`term`/`group_id`）→ 本地 Apply 持久化（`durable`）；`pg_id` 随响应透传；不记录 chunk 正文 |
+| 检查点/快照 | `storedemo::DataStateMachine`（`modules/store/raft/data_state_machine.h`） | 检查点 `DataChunkCheckpoint{identity, size, checksum, applied_index, applied_term}`；快照格式 `PGDS1` v1（5 字节 magic + u32 version + applied 边界 + 记录 + FNV-1a64 trailer）；Save 前核对边界/ChunkStore，Load 失败不改内存，拒绝重复 `chunk_id` 与“只有边界无检查点” |
+| 布局/路由 | `clusterdemo::PgLayout` / `PgGroupConfig` / `PgMemberConfig{store_id, raft_id, data_endpoint, raft_address}`（`modules/cluster/pg_layout.h`） | `map_epoch`、`hash_version=V1`、`ComputePgId=FNV-1a64(chunk_id)`；下载按 `pg_id` 解析 Leader，失败重查路由，不回退其他成员 |
+
+015 读写优化的落点建议：按 chunk 单遍读与 BufferPool 复用可放在 `PgObjectTransfer::Upload` 的读文件循环与 `StorageTransferClient` 请求构造之间；并行复制窗口可扩展 `PgObjectTransferConfig` 的并发参数（当前 Download 的 `concurrency` 字段保留但串行执行）；按偏移并行下载重排可在 `PgObjectTransfer::Download` 内实现，保持逐块长度/摘要校验与临时文件校验后 `rename` 发布语义不变。
+
+### 12.3 011 RDMA 交接
+
+- 复用现有节点地址：`PgMemberConfig.data_endpoint`（数据面）与 `raft_address`（Raft 面），无需新增端口语义；当前每节点两者仍为独立监听端点，共享监听端口属遗留项。
+- 统一写入口：RDMA 只替换 `StorageNodeClient`/gRPC 传输实现，业务仍经 `StorageNodeService::WriteChunk` → `DataGroupWriteGateway` → `DATA/<pgid>` 组 `DataStateMachine`，不得绕过网关直接落盘，也不恢复副本扇出。
+- 统一大小上限：沿用 `max_chunk_bytes` 与 Data 组 `RaftLimits`（`max_entry_bytes` / 网络消息上限 `max_chunk_bytes + 1 MiB`），避免 RDMA 路径与 gRPC 路径上限不一致。
+
+### 12.4 遗留未做项与约束
+
+- 遗留：共享监听端口；动态 PG 创建/销毁与迁移；读屏障（当前 Leader 未应用读返回 `kNotFound`，由客户端有界重试）；按 PG 模型重做 GC/scrub/repair；`storage_*_chunk_contract` 测试 fixture 补齐。
+- 约束：不改 Raft Core；新业务接入走 `IStateMachine`/`IRaftStorage`/快照接口；测试保持低并发 4 核（`taskset -c 0-3`），运行前移除代理环境变量；新增测试放入独立测试文件（本轮 US1–US4 集中在 `tests/test_data_raft.cpp`，并复用 `tests/support/*` 辅助）。

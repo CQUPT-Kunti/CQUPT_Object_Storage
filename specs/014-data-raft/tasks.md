@@ -135,8 +135,8 @@ description: "Task list for 014 Data Raft write path, PG manifest and client sin
 
 **Purpose**: 全量回归验收、文档证据与 015/011 交接。
 
-- [ ] T023 Run 4-core regression and record evidence in `specs/014-data-raft/baseline.md`: 构建并运行 `test_data_raft`、`test_pg_layout`（8）、`test_monitor_pg`（22）、012 的 7 个新测试（62：`test_raft_wal_hardstate` 10、`test_raft_replication_concurrency` 7、`test_raft_multi_group` 6、`test_raft_snapshot_stage6` 6、`test_raft_membership_stage7` 6、`test_raft_mock_meta_data` 4、`test_metadata_client_scenario` 23）以及 `view_node_app`、`metadata_node_app`、`storage_node_app`、`storage_client` 构建；把命令、耗时、通过数、已知限制（如 `membership_stage7` 已知偶发）写入 baseline.md 验收段；记录 A09/B12 有效发送倍数=1 的测试证据；清理临时测试输出目录（SC-001, SC-008）
-- [ ] T024 Write 015/011 handoff in `specs/014-data-raft/baseline.md`（交接节）: 列出 `PgObjectTransfer` 入口、`DataCommand`/`DataGroupWriteGateway` 写确认字段、`DataStateMachine` 检查点/快照格式供 015 读写优化（单遍读、并行复制窗口、BufferPool、按偏移并行下载重排）复用；011 RDMA 复用 `data_endpoint`/`raft_address` 与统一写入口；遗留未做项（旧 `ObjectTransfer` 扇出代码清理、共享监听端口、动态 PG/迁移、读屏障）与约束（不改 Core、新测试独立文件、4 核构建）（FR-014, SC-008）
+- [X] T023 Run 4-core regression and record evidence in `specs/014-data-raft/baseline.md`: 构建并运行 `test_data_raft`、`test_pg_layout`（8）、`test_monitor_pg`（22）、012 的 7 个新测试（62：`test_raft_wal_hardstate` 10、`test_raft_replication_concurrency` 7、`test_raft_multi_group` 6、`test_raft_snapshot_stage6` 6、`test_raft_membership_stage7` 6、`test_raft_mock_meta_data` 4、`test_metadata_client_scenario` 23）以及 `view_node_app`、`metadata_node_app`、`storage_node_app`、`storage_client` 构建；把命令、耗时、通过数、已知限制（如 `membership_stage7` 已知偶发）写入 baseline.md 验收段；记录 A09/B12 有效发送倍数=1 的测试证据；清理临时测试输出目录（SC-001, SC-008）
+- [X] T024 Write 015/011 handoff in `specs/014-data-raft/baseline.md`（交接节）: 列出 `PgObjectTransfer` 入口、`DataCommand`/`DataGroupWriteGateway` 写确认字段、`DataStateMachine` 检查点/快照格式供 015 读写优化（单遍读、并行复制窗口、BufferPool、按偏移并行下载重排）复用；011 RDMA 复用 `data_endpoint`/`raft_address` 与统一写入口；遗留未做项（旧 `ObjectTransfer` 扇出代码清理、共享监听端口、动态 PG/迁移、读屏障）与约束（不改 Core、新测试独立文件、4 核构建）（FR-014, SC-008）
 
 ---
 
