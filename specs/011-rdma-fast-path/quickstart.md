@@ -8,7 +8,7 @@ BUILD_DIR=/media/yangjilei/Elements/yjl/CQUPT_Raft
 
 工程约定：4 核构建/运行使用 `TMPDIR=$BUILD_DIR/tmp taskset -c 0-3`；涉及 gRPC 的测试运行前移除代理变量（`env -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy`）。
 
-Current progress (2027-01-01): Stage 0、Stage 2、Stage 3、Stage 4、Stage 5 已完成；Stage 1 的 T005（`modules/rdma/rdma_transport_linux.cpp` 真实 `librdmacm`/`libibverbs` 连接与 CQ 线程）尚未实现；Final（T020–T021）未开始。Stage 4 的 storage_client 配置键为 `store.rdma_preferred`（bool）与 `store.rdma_port_offset`（0..65535）；在 T005 完成前 preferred 模式以 `not_started` 显式回退 gRPC。详见 `tasks.md`。
+Current progress (2027-01-01): Stage 0、Stage 2、Stage 3、Stage 4、Stage 5 与 Final 文档/回归已完成；Stage 1 的 T005（`modules/rdma/rdma_transport_linux.cpp` 真实 `librdmacm`/`libibverbs` 连接与 CQ 线程）仍待实现，因此真实 RDMA 硬件路径与 `CQUPT_RDMA=ON` 运行时 smoke 尚未验证（当前默认 `CQUPT_RDMA=OFF`，`storage_client` 在 `store.rdma_preferred=true` 时以 `not_started` 显式回退 gRPC）。构建/配置见 `modules/rdma/module-notes.md`。
 
 ## Stage 0 — Build Boundary
 
@@ -82,9 +82,18 @@ env -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy \
 
 Evidence required: the map contains only the current Client’s assigned pool, reuses local slots within one generation, and invalidates on restart, reconnect, connection/pool-generation change, rkey/slot-generation change, and explicit invalidation.
 
+## Build and Configuration Notes
+
+- CMake switch: `-DCQUPT_RDMA=OFF` (default) uses the explicit unavailable backend and needs no RDMA libraries; `-DCQUPT_RDMA=ON` builds the Linux backend and links `rdma_proto` / `rdma_core` directly against `ibverbs` and `rdmacm` (missing libraries fail configure/compile/link, never silently degrade).
+- Targets: `rdma_proto`, `rdma_core`, `rdma_transport_contract_test`; `storage_node_app` and `storage_client` link `rdma_core`; Raft core has no RDMA dependency.
+- Client config keys (`store` section of `storage_client` config): `rdma_preferred` (bool, default `false`) and `rdma_port_offset` (uint16, `0..65535`, out-of-range rejected). Before T005, preferred mode uses an empty preferred transport and explicitly reports `not_started`, falling back to gRPC.
+- Endpoint rule (temporary MVP): RDMA endpoint = existing gRPC data endpoint host + configured port offset (`host:port`, IPv4, bracketed IPv6 supported; invalid endpoint or port overflow skips RDMA and falls back to gRPC). View/Metadata/Raft contracts are unchanged; no dynamic discovery.
+- Completion boundary: CQ completion and READY/COMMIT are transport-level only; durable success requires `ChunkStore::WriteChunk()` success plus durable ACK, and `CommitObject` remains the visibility boundary. Fallback to gRPC is allowed only for `not_started` and `rejected_before_transfer`.
+- Lifetime rules: `CallMethod()` returns immediately; one CQ thread per connection matches `request_id` and invokes `done` exactly once; caller keeps controller/response/done alive until completion; SEND buffers live until SEND completion; `RdmaMemoryRegion` is allocated/registered on demand and released after final use; fixed per-connection RECV buffers and Push SlotPool MRs are the two protocol-required exceptions.
+
 ## Optional Hardware Smoke Test
 
-After the contract tests pass, run a single-node write on supported RDMA hardware with `CQUPT_RDMA=ON`. Confirm that `CallMethod()` returns before the response, the ordinary CQ thread drives callbacks, chunk bytes use asynchronous Pull/Push, temporary regions are released after completion, and the client records success only after the durable ACK. This is smoke evidence, not a replacement for the deterministic contract tests.
+After T005 lands, run a single-node write on supported RDMA hardware with `CQUPT_RDMA=ON`. Confirm that `CallMethod()` returns before the response, the ordinary CQ thread drives callbacks, chunk bytes use asynchronous Pull/Push, temporary regions are released after completion, and the client records success only after the durable ACK. This is smoke evidence, not a replacement for the deterministic contract tests. Currently T005 (`modules/rdma/rdma_transport_linux.cpp`) is still a placeholder, so this smoke test and hardware RDMA evidence are pending.
 
 ## Final Regression
 

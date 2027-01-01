@@ -7,7 +7,7 @@
 
 - 已完成：Stage 0（T001–T003）、Stage 2（T008–T010）、Stage 3（T011–T013，T012 对应提交 `28c8115`）、Stage 4（T014–T017）、Stage 5（T018–T019）。
 - 部分完成：Stage 1 的 T004/T006/T007 已完成；**T005 待实现**（`modules/rdma/rdma_transport_linux.cpp` 仍为 17 行占位，未实现 `librdmacm`/`libibverbs` 连接、CQ 线程与 SEND/RECV 生命周期）。
-- 未开始：Final（T020–T021）。
+- 已完成（Final）：T020 文档补齐 `modules/rdma/module-notes.md` 与 `quickstart.md`（回调/生命周期、按需 MR、固定 RECV 与 Push SlotPool 例外、实际配置键、endpoint 偏移限制、RDMA 完成≠持久化完成）；T021 低并发全量 ctest（`tmp/test-logs/rdma-full-ctest.log`）374 项：353 通过 / 21 失败，失败均为既有环境/夹具/成员变更时序问题（非 RDMA），`rdma_transport_contract` 通过；`CQUPT_RDMA=ON` 与硬件 smoke 待 T005。
 - Stage 4 说明：`StorageRdmaWriteTransport`/preferred 装饰器/`DeriveRdmaEndpoint` 与 `storage_client` 配置接线已完成并用假传输覆盖五状态矩阵；真实 RDMA Push 传输仍待 T005（当前 `storage_client` 在 ON 构建下以空 preferred 走 `not_started` 显式回退 gRPC）。
 - Stage 5 说明：`RemoteSlotMap` 绑定单个 `client_id`，有上限（`kMaxRemoteSlotMapNodes=64`、`kMaxRemoteSlotMapSlotsPerPool=1024`），校验客户端归属/槽位数/世代与描述符一致；新连接或新池世代替换缓存，迟到旧世代拒绝，同世代 rkey/描述符变化即失效，支持 `SetPoolFetcher` + `EnsurePool` 失效后刷新与 `InvalidateSlot` 显式失效；`ValidateGenerations` 保持纯校验语义。
 - 下一个任务：**T005**（Stage 1 收口，打通真实 RDMA 控制链后才具备 Stage 1 gate 证据）；随后 T020–T021。
@@ -73,8 +73,8 @@
 
 ## Final Validation and Documentation
 
-- [ ] T020 Update user-facing build/configuration notes and `modules/rdma/module-notes.md` with asynchronous callback/lifetime rules, on-demand `RdmaMemoryRegion`, fixed RECV buffers and Push SlotPool exceptions, actual option names, endpoint-offset limitations, and the boundary between RDMA completion and durable completion.
-- [ ] T021 Run low-parallel regression on the configured build dir (`ctest --test-dir /media/yangjilei/Elements/yjl/CQUPT_Raft --output-on-failure -j 1`, with `CTEST_PARALLEL_LEVEL=1` and proxy env removed for gRPC tests; also run `./tests/rdma_transport_contract_test` under `CQUPT_RDMA=ON` where RDMA is available), store logs under `tmp/test-logs/`, and report only PASS/timing or the prescribed failure summary.
+- [X] T020 Update user-facing build/configuration notes and `modules/rdma/module-notes.md` with asynchronous callback/lifetime rules, on-demand `RdmaMemoryRegion`, fixed RECV buffers and Push SlotPool exceptions, actual option names, endpoint-offset limitations, and the boundary between RDMA completion and durable completion.
+- [X] T021 Run low-parallel regression on the configured build dir (`ctest --test-dir /media/yangjilei/Elements/yjl/CQUPT_Raft --output-on-failure -j 1`, with `CTEST_PARALLEL_LEVEL=1` and proxy env removed for gRPC tests; also run `./tests/rdma_transport_contract_test` under `CQUPT_RDMA=ON` where RDMA is available), store logs under `tmp/test-logs/`, and report only PASS/timing or the prescribed failure summary.
 
 ## Dependencies
 
