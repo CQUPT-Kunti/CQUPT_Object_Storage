@@ -3,6 +3,13 @@
 **Input**: `spec.md`, `plan.md`, `research.md`, `data-model.md`, and `contracts/`
 **Execution rule**: Finish and validate one stage before starting the next. Tests are written before the implementation they specify. `[P]` means the task can run in parallel with other `[P]` tasks in the same stage when files do not overlap.
 
+## Current Progress (2027-01-01)
+
+- 已完成：Stage 0（T001–T003）、Stage 2（T008–T010）、Stage 3（T011–T013，T012 对应提交 `28c8115`）。
+- 部分完成：Stage 1 的 T004/T006/T007 已完成；**T005 待实现**（`modules/rdma/rdma_transport_linux.cpp` 仍为 17 行占位，未实现 `librdmacm`/`libibverbs` 连接、CQ 线程与 SEND/RECV 生命周期）。
+- 未开始：Stage 4（T014–T017）、Stage 5（T018–T019）、Final（T020–T021）。
+- 下一个任务：**T005**（Stage 1 收口，打通真实 RDMA 控制链后才具备 Stage 1 gate 证据）。
+
 ## Stage 0 — Build Boundary
 
 - [X] T001 Add `proto/rdma.proto` with `option cc_generic_services = true` and initial `Probe` messages/service; update root `CMakeLists.txt` to generate normal C++ Protobuf output only as `rdma_proto`.
@@ -27,7 +34,7 @@
 **Goal**: Server RDMA READs a client buffer and acknowledges only the existing durable store boundary.
 
 - [X] T008 [US2] Extend `tests/rdma_transport_contract_test.cpp` with Pull cases for asynchronous READ completion, large payload separation, checksum mismatch, on-demand client/server MR lifetime and callback cleanup, disconnect cleanup, idempotent duplicate, and durable ACK ordering.
-- [X] T009 [US2] Implement on-demand allocate/register/deregister/free ownership in `modules/rdma/rdma_memory_region.h/.cpp` with no generic pool/cache/reuse layer; add only the Pull descriptor/control messages needed to `proto/rdma_control.proto` and regenerate through existing CMake rules.
+- [X] T009 [US2] Implement on-demand allocate/register/deregister/free ownership in `modules/rdma/rdma_memory_region.h/.cpp` with no generic pool/cache/reuse layer; add only the Pull descriptor/control messages needed to `proto/rdma.proto` and regenerate through existing CMake rules.
 - [X] T010 [US2] Add `modules/store/node/storage_rdma_service.h/.cpp`, return from the Pull service method after posting READ, retain the server RPC/region context through READ completion and store use, then run the response closure after `ChunkStore::WriteChunk()` completes; keep identity, checksum, conflict, and durability decisions in the store layer.
 
 **Stage gate**: T008 passes; no success is emitted at RDMA READ completion alone.
@@ -37,7 +44,7 @@
 **Goal**: A fixed SlotPool per Client connection supports bounded RDMA WRITE with generation safety and no global slot competition.
 
 - [X] T011 [US3] Extend `tests/rdma_transport_contract_test.cpp` with Push cases for immediate return after posting WRITE, WRITE-CQE callback posting READY on the same RC QP, per-client pool isolation, `FREE → WRITING → READY → FLUSHING → FREE`, stale pool/slot generation, ready-before-write rejection, durable ACK, safe reuse, and pre-transfer capacity/resource rejection.
-- [ ] T012 [US3] Implement authoritative connection-scoped SlotPools plus the minimal connection-scoped `RemoteSlotMap` mirror in `modules/rdma/rdma_slot_pool.h/.cpp`; add pool initialization/fetch and READY/COMMIT messages to `proto/rdma_control.proto`, with no global pool, cross-client CAS, or per-chunk `AcquireSlot`/`ReleaseSlot` path.
+- [X] T012 [US3] Implement authoritative connection-scoped SlotPools plus the minimal connection-scoped `RemoteSlotMap` mirror in `modules/rdma/rdma_slot_pool.h/.cpp`; add pool initialization/fetch and READY/COMMIT messages to `proto/rdma.proto`, with no global pool, cross-client CAS, or per-chunk `AcquireSlot`/`ReleaseSlot` path.
 - [X] T013 [US3] Implement asynchronous Push handling in `modules/store/node/storage_rdma_service.cpp`, including WRITE-completion callback→same-RC-QP READY, retained server response context, and delegation to `ChunkStore::WriteChunk()` before durable ACK; wire `storage_node_app` directly to `rdma_core` for RDMA server lifecycle without changing gRPC service behavior.
 
 **Stage gate**: T011 passes; clients cannot see/use another Client’s pool, stale writes cannot publish, and every reusable slot is demonstrably safe.
@@ -65,7 +72,7 @@
 ## Final Validation and Documentation
 
 - [ ] T020 Update user-facing build/configuration notes and `modules/rdma/module-notes.md` with asynchronous callback/lifetime rules, on-demand `RdmaMemoryRegion`, fixed RECV buffers and Push SlotPool exceptions, actual option names, endpoint-offset limitations, and the boundary between RDMA completion and durable completion.
-- [ ] T021 Run `CTEST_PARALLEL_LEVEL=1 ./test.sh --group unit` and `CTEST_PARALLEL_LEVEL=1 ./test.sh --group persistence`, store logs under `tmp/test-logs/`, and report only PASS/timing or the prescribed failure summary.
+- [ ] T021 Run low-parallel regression on the configured build dir (`ctest --test-dir /media/yangjilei/Elements/yjl/CQUPT_Raft --output-on-failure -j 1`, with `CTEST_PARALLEL_LEVEL=1` and proxy env removed for gRPC tests; also run `./tests/rdma_transport_contract_test` under `CQUPT_RDMA=ON` where RDMA is available), store logs under `tmp/test-logs/`, and report only PASS/timing or the prescribed failure summary.
 
 ## Dependencies
 

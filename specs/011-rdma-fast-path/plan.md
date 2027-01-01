@@ -29,7 +29,7 @@ Add a small optional `modules/rdma/` library and a store bridge. Stage 1 intenti
 
 ### Control schema and generated Stub
 
-Create `proto/rdma_control.proto` with `option cc_generic_services = true`. Generate only its normal C++ Protobuf output (`--cpp_out`), not gRPC output, and expose it through a small `rdma_control_proto` target. Keeping the schema in root `proto/` matches the current repository and generation layout.
+Create `proto/rdma.proto` with `option cc_generic_services = true`. Generate only its normal C++ Protobuf output (`--cpp_out`), not gRPC output, and expose it through a small `rdma_proto` target. Keeping the schema in root `proto/` matches the current repository and generation layout.
 
 The initial service has a tiny `Probe` method. Later messages add descriptors and lifecycle controls for Pull and Push. Payload bytes never enter these messages.
 
@@ -182,7 +182,7 @@ Each stage completes only its focused test and the smallest relevant existing re
 ## Project Structure Changes
 
 ```text
-proto/rdma_control.proto
+proto/rdma.proto
 modules/rdma/{AGENTS.md,module-notes.md,rdma_*.h,rdma_*.cpp}
 modules/store/node/storage_rdma_service.h
 modules/store/node/storage_rdma_service.cpp

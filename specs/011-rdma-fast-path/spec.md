@@ -1,8 +1,22 @@
 # Feature Specification: RDMA Fast Path
 
 **Feature Branch**: `011-rdma-fast-path`  
-**Status**: Design settled; implementation not started
+**Status**: Implementation in progress（2027-01-01）
 **Scope**: Add an optional RDMA write fast path beside the existing gRPC storage path without changing object visibility, durability, identity, checksum, or retry semantics.
+
+### Implementation Status
+
+| Stage | Tasks | Status | Notes |
+| ---- | ---- | ---- | ---- |
+| Stage 0 — Build Boundary | T001–T003 | 完成 | `CQUPT_RDMA` ON/OFF、`rdma_proto`/`rdma_core`、portable unavailable backend |
+| Stage 1 — Minimal Async RpcChannel + RDMA Connection | T004、T006、T007 完成；**T005 待实现** | 部分 | `rdma_transport_linux.cpp` 仍为占位，仅声明后端可用，尚未实现 `librdmacm`/`libibverbs` 真实连接与 CQ 线程；Stage 1 gate 未通过 |
+| Stage 2 — Pull Durable Write | T008–T010 | 完成 | `RdmaMemoryRegion`、`storage_rdma_service` Pull/持久化确认 |
+| Stage 3 — Push V1 | T011–T013 | 完成 | `ClientSlotPool`/`RemoteSlotMap`、Push 异步处理与 durable ACK 测试 |
+| Stage 4 — Preferred RDMA + Safe Fallback | T014–T017 | 未开始 | 回退状态机与客户端接线待做 |
+| Stage 5 — Client RemoteSlotMap | T018–T019 | 未开始 | 现有 Stage 3 mirror 待硬化 |
+| Final Validation | T020–T021 | 未开始 | 文档与全量回归 |
+
+**当前限制**：真实 RDMA 传输路径尚未实现（T005），含硬件传输的合同测试需在 T005 完成后才能在 RDMA 设备/SIW 环境跑通；当前构建默认 `CQUPT_RDMA=OFF`。
 
 ## Problem Statement
 

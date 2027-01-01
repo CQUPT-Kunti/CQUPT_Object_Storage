@@ -10,7 +10,7 @@ This document records decisions verified against the current repository. It repl
 
 **Repository fact**: Current gRPC schemas do not set `option cc_generic_services = true`, so their C++ output does not provide the classic generic `google::protobuf::Service`/Stub pair required here.
 
-**Schema/build choice**: Add `proto/rdma_control.proto`, enable `cc_generic_services`, run only the normal Protobuf C++ generator for it, and expose `rdma_control_proto`. Do not run the gRPC plugin for this schema. Root `proto/` and root CMake wiring follow the existing repository layout.
+**Schema/build choice**: Add `proto/rdma.proto`, enable `cc_generic_services`, run only the normal Protobuf C++ generator for it, and expose `rdma_proto`. Do not run the gRPC plugin for this schema. Root `proto/` and root CMake wiring follow the existing repository layout.
 
 **Rejected**: Deferring `RpcChannel`; implementing a bespoke control client first; converting existing gRPC services; building a general RPC framework.
 

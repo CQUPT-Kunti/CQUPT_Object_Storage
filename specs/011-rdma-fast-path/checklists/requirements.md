@@ -20,9 +20,9 @@
 - [x] Linux connection management uses `librdmacm`; verbs resources and data operations use `libibverbs`.
 - [x] `RdmaServer` owns one `google::protobuf::Service*` and has no service registry/name map.
 - [x] Server request/response/controller state survives `Service::CallMethod()` return until its completion closure runs.
-- [x] `proto/rdma_control.proto` enables classic generic services and is generated without the gRPC plugin.
+- [x] `proto/rdma.proto` enables classic generic services and is generated without the gRPC plugin.
 - [x] Generic code lives in `modules/rdma/`; store-specific durable publication remains under `modules/store/`.
-- [x] Root CMake creates `rdma_control_proto` and `rdma_core`; no module-local CMake file is planned.
+- [x] Root CMake creates `rdma_proto` and `rdma_core`; no module-local CMake file is planned.
 - [x] Pull MR lifetime and per-client Push SlotPool state/generation constraints agree across spec, plan, model, tasks, and contracts.
 - [x] Ordinary buffers use on-demand `RdmaMemoryRegion`; no generic MemoryPool is required, while fixed RECV buffers and Push SlotPool MRs remain registered as needed.
 - [x] `RemoteSlotMap` mirrors only the current Client’s assigned pool, avoids per-chunk ownership requests, and names all invalidation events.
@@ -35,7 +35,7 @@
 - [x] Every stage has one focused validation gate.
 - [x] Tests precede implementation tasks within each feature stage.
 - [x] Task count and granularity are sufficient for implementation without creating a separate task for every small type or assertion.
-- [x] Quickstart commands use the actual `build/linux` preset output.
+- [x] Quickstart commands use the actual `debug-ninja-low-parallel` preset output (`/media/yangjilei/Elements/yjl/CQUPT_Raft` on this machine).
 - [x] No benchmark, stress suite, or full-system test is required before basic correctness.
 - [x] Final regression follows project log-output rules.
 

@@ -2,7 +2,7 @@
 
 ## Generated Control Path
 
-`proto/rdma_control.proto` sets `option cc_generic_services = true` and is compiled with the normal Protobuf C++ generator only. The generated Stub invokes the following V1 path:
+`proto/rdma.proto` sets `option cc_generic_services = true` and is compiled with the normal Protobuf C++ generator only. The generated Stub invokes the following V1 path:
 
 ```text
 Generated Stub
