@@ -131,28 +131,57 @@
 
 ---
 
-## Phase 7: Polish & 交叉检查
+## Phase 7: User Story 5 — 重传与去重（Priority P5）
 
-- [ ] T040 更新 `modules/rdma/module-notes.md` 与 `quickstart.md`：真实实现状态、默认参数、锁表与流水线拓扑、`CQUPT_RDMA=ON/OFF` 证据
-- [ ] T041 回填 `specs/011-rdma-fast-path/tasks.md` 的 T005 状态（指向 015 实现与验证证据）
-- [ ] T042 `CQUPT_RDMA=OFF` 全量回归：`env -u HTTP_PROXY ... CTEST_PARALLEL_LEVEL=1 ctest --test-dir $BUILD_DIR --output-on-failure -j 1 > tmp/test-logs/rdma-pipeline-full-ctest.log 2>&1`；新增流水线测试 PASS
-- [ ] T043 硬件验证记录：设备或 `rdma_rxe` 可用时跑 10 个硬件门控用例 + Pull/Push 端到端；无设备时在任务与文档中如实标注"待环境验证"
+**Goal**: 三层恢复职责清晰；精确 WR 账本（`bad_wr` 只补后缀、credit 不泄漏）；epoch + 完整键 + 完成键环过滤重复/迟到；逻辑终态与物理退休分离；MR 三类引用归零才回收
+
+**Independent Test**: fake 后端故障注入矩阵（`contracts/retry-and-dedup.md` §9）全部确定性通过：`bad_wr=2→4`、`bad_wr=0`、`bad_wr` 未知节点、重复帧、迟到响应、迟到 done、旧 epoch 事件、MR 引用未归零
+
+### Tests for User Story 5
+
+- [ ] T044 [P] [US5] `tests/rdma_pipeline_transport_test.cpp`：5 个 SEND WR 注入 `bad_wr` 下标 2 再注入下标 4 → 每 WR 仅接受一次、提交起点 0/2/4、credit 无泄漏；`bad_wr=0` 从头重试且不扣 credit；`bad_wr` 不在链表 → drain 不重试
+- [ ] T045 [P] [US5] `tests/rdma_pipeline_transport_test.cpp`：READ 批量部分提交只补后缀、前缀 CQE 不丢、READ 未完成不交付业务；`ENOMEM`/`EAGAIN` 保留批次等 credit；其它 post 错误与连接级 WC 触发 drain
+- [ ] T046 [P] [US5] `tests/rdma_pipeline_transport_test.cpp`：重复首帧/重复小包/重放帧不二次 `Service::CallMethod`、计数与长度不重复累加、返回缓存或明确过期/未知；迟到响应被忽略且 `done` 不多次；旧 epoch CQE/FINISH 不匹配即忽略
+- [ ] T047 [P] [US5] `tests/rdma_pipeline_transport_test.cpp`：超时后迟到业务 done 不发送第二份响应且对象在引用归零后释放；MR 在 `local_wr_refs`/`remote_lease_refs`/`worker_refs` 未全零前不回收/不复用；控制/响应保留额度在数据流量下不被饿死
+
+### Implementation for User Story 5
+
+- [ ] T048 [US5] `modules/rdma/rdma_pipeline.cpp`：引入 `TxBatch` 账本（`next_unposted`/`accepted`/`completed`/`retired`/`category`），WR 构造一次且不移动；`submit_suffix` 只重建待提交后缀链接；按实际接受数扣减 `sq_available`/`read_outstanding`
+- [ ] T049 [US5] `modules/rdma/rdma_pipeline.cpp`：实现错误分类矩阵（预分配失败/`too_large`/`ENOMEM`/`EAGAIN`/其它 post 错误/`bad_wr` 异常/连接级 WC/应用错误/超时），对接 `pending_wr_q` 与连接 drain；连续 post 失败达阈值（默认 8）进入 drain
+- [ ] T050 [US5] `modules/rdma/rdma_pipeline.cpp`：连接建立分配/递增 epoch；新增 `completed_keys` 有界环（默认 4096，去重写入、FIFO 覆盖、只删被覆盖槽位）；`inflight_rpc`/`inflight_wr` 匹配使用完整 `(epoch, request_id)`；旧 epoch 事件忽略且计入诊断
+- [ ] T051 [US5] `modules/rdma/rdma_pipeline.cpp`：服务端重复请求处理先查重后改状态（`inflight_rpc` 进行中 / `completed_keys` 缓存结果或过期未知）；客户端迟到响应吸收；未知事件只计诊断不拆连接
+- [ ] T052 [US5] `modules/rdma/rdma_pipeline.cpp`：`result_emitted`/`replied` 终态仲裁（超时/关闭/正常完成/迟到 done 竞争只一次）；物理退休条件独立判断；`DRAINING → RETIRED`
+- [ ] T053 [US5] `modules/rdma/rdma_pipeline.cpp`：`MrLease` 三类引用（`local_wr_refs`/`remote_lease_refs`/`worker_refs`）与释放判定；`QUARANTINED` 不复用；READ 就绪仅以 READ WR 成功 CQE 计数为准（禁用固定 tag 判定）
+- [ ] T054 [US5] `modules/rdma/rdma_pipeline.cpp`：控制/响应类别保留最小 SQ/RQ 额度与优先级；`replenish_recv_buffers` 优先保证控制帧；CQ 深度检查覆盖在途 WR 上界；重试/超时在 owner 阶段处理（无后台线程、不 sleep）
+- [ ] T055 [US5] `modules/rdma/rdma_pipeline.cpp`：诊断计数（accepted/retired WR、credit、重复/未知/迟到事件、post 失败重试次数）与明确错误文本；不引入指标框架
+
+**Checkpoint**: SC-007 故障注入矩阵全部通过（fake 后端），011 既有契约测试不受影响
+
+---
+
+## Phase 8: Polish & 交叉检查
+
+- [ ] T056 更新 `modules/rdma/module-notes.md` 与 `quickstart.md`：真实实现状态、默认参数、锁表与流水线拓扑、重传/去重/租约规则、`CQUPT_RDMA=ON/OFF` 证据
+- [ ] T057 回填 `specs/011-rdma-fast-path/tasks.md` 的 T005 状态（指向 015 实现与验证证据）
+- [ ] T058 `CQUPT_RDMA=OFF` 全量回归：`env -u HTTP_PROXY ... CTEST_PARALLEL_LEVEL=1 ctest --test-dir $BUILD_DIR --output-on-failure -j 1 > tmp/test-logs/rdma-pipeline-full-ctest.log 2>&1`；新增流水线测试 PASS
+- [ ] T059 硬件验证记录：设备或 `rdma_rxe` 可用时跑 10 个硬件门控用例 + Pull/Push 端到端；无设备时在任务与文档中如实标注"待环境验证"
 
 ---
 
 ## Dependencies
 
 ```text
-Phase 1 (setup) -> Phase 2 (interfaces) -> Phase 3 (US1 real backend) -> Phase 4 (US2 pipeline) -> Phase 5 (US3 state/flow/timeout) -> Phase 6 (US4 business/callback + real pull/push) -> Phase 7 polish
+Phase 1 (setup) -> Phase 2 (interfaces) -> Phase 3 (US1 real backend) -> Phase 4 (US2 pipeline) -> Phase 5 (US3 state/flow/timeout) -> Phase 6 (US4 business/callback + real pull/push) -> Phase 7 (US5 retry/dedup/leases) -> Phase 8 polish
 ```
 
 - US1（真实后端）不依赖队列实现，可先用最小 owner 循环；US2 之后替换为完整主循环。
 - US2 的 fake 后端测试不依赖真实设备，可在 US1 之前/并行编写。
 - US4 的真实 Pull/Push 依赖 US1–US3 完成；硬件证据单独记录。
+- US5 的 fake 故障注入在 US2/US3 的账本/credit 接口上落地；部分用例（`bad_wr` 续投）应先于 Stage 3 收尾验证。
 
 ## Scope Control
 
-排除：跨连接共享 CQ runtime、多网络 owner、全局 request manager、通用 task scheduler、优先级调度、独立 timeout wheel 线程、自动重连框架、operation registry、WR-id bit packing、通用 async runtime、`WRITE_WITH_IMM` 业务语义、SRQ、选择性 signaling、读路径 RDMA、benchmark/stress 门禁、metrics 平台、修改 `rdma.proto` 帧格式、修改 ChunkStore 持久化语义。
+排除：跨连接共享 CQ runtime、多网络 owner、全局 request manager、通用 task scheduler、优先级调度、独立 timeout wheel 线程、自动重连框架、operation registry、WR-id bit packing、通用 async runtime、`WRITE_WITH_IMM` 业务语义、SRQ、选择性 signaling、读路径 RDMA、benchmark/stress 门禁、metrics 平台、修改 `rdma.proto` 帧格式、修改 ChunkStore 持久化语义、持久化 operation key/幂等结果表、响应结果持久缓存、断点续传 chunk bitmap、固定 quarantine 时间窗作为安全保证。
 
 ## 与其他文件的对应
 
@@ -161,3 +190,4 @@ Phase 1 (setup) -> Phase 2 (interfaces) -> Phase 3 (US1 real backend) -> Phase 4
 | T011–T017 | 011 T005 | 真实 `librdmacm`/`libibverbs` 连接、CQ 线程与 SEND/RECV 生命周期；本 feature 在此基础上加流水线 |
 | T018–T030 | 011 T005 的流水线化 | 011 未要求的队列/流控/状态机/超时由本 feature 授权新增 |
 | T031–T039 | 011 T010/T013 的真实接线 | 补齐 `StorageRdmaReadBackend` 与 app 装配，不改 durable 语义 |
+| T044–T055 | —（新增可靠性约束） | 参考 `fastblock_rdma_retry_reliability.md`：精确 WR 账本、epoch/去重、终态仲裁、MR 三类引用 |

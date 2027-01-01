@@ -200,6 +200,76 @@ WAIT_RESOURCE --> WAIT_READ --(READ 完成)--> READY --> PROCESSING --> RESPONSE
 - 更新 `modules/rdma/module-notes.md`：补流水线拓扑、锁表、队列/索引表、状态机、RECV buffer 池、真实后端、`RdmaRpcController` 连接上下文与配置默认值。
 - 更新 `specs/011-rdma-fast-path/tasks.md` 的 T005 状态说明（在本 feature 验证通过后回填"由 015 完成"）。
 
+### D14. 三层重传与精确 WR 账本（参考 fastblock_rdma_retry_reliability.md §4–§5）
+
+错误恢复分三层，互不替代：
+
+| 层 | 范围 | 本项目做法 |
+|---|---|---|
+| L1 RC RNIC | 链路丢包/重复/硬件重试 | 交给 RNIC；不因一次丢包重发 RPC；`RETRY_EXC`/`RNR_RETRY_EXC` 视为连接级失败，进入 drain |
+| L2 本地 WR 部分提交 | `ibv_post_send` 返回 `ENOMEM`/`EAGAIN` 或 `bad_wr` | 只补提交未被接受的**后缀**；已接受前缀不再重投，等待其 completion 退休 |
+| L3 RPC/业务重试 | 超时、显式可重试错误 | 不自动重连、不自动重放；本 feature 只做 attempt 终态（失败/成功），回退由既有 `StorageTransferAttemptState` 决定 |
+
+精确账本（修正 D7 的"每次 post 减 1"粗略说法）：
+
+```text
+TxBatch { wrs[]; next_unposted; accepted; completed; retired; }
+submit_suffix(batch):
+    if next_unposted == wrs.size(): return AllPosted
+    begin = next_unposted
+    end   = min(wrs.size(), begin + sq_available)      // 只取可用 credit 的范围
+    if begin == end: return WaitCredit
+    head = build_range(wrs, begin, end)                // 只链接 [begin,end)，不修改已 post 的 WR
+    rc = ibv_post_send(qp, head, &bad)
+    accepted_end = (rc == 0) ? end : index_of(wrs, begin, end, bad)
+    if accepted_end == INVALID: drain("post state unknown"); return Fatal   // bad 不在本批链表：绝不能整批重试
+    sq_available -= (accepted_end - begin)             // 只按真正被接受的 WR 扣减
+    next_unposted = accepted_end
+    if rc != 0 && rc != ENOMEM && rc != EAGAIN: drain("post failed"); return Fatal
+    return next_unposted == wrs.size() ? AllPosted : WaitCredit
+```
+
+- WR 只构造一次，链内节点地址稳定；重试不改写已被 RNIC 使用的 WR/SGE 内容。
+- 每个成功提交的 WR 进入 `inflight_wr` 并在 completion 时 `retired++`、`sq_available++`（READ 另归还 `read_outstanding`）。
+- `accepted == wrs.size()` 只代表本地 provider 接受，不代表对端收到或 RPC 完成；请求推进仍须等 completion 与响应。
+- 错误分类（不得一刀切）：
+  - 预分配/MR 注册失败、超过系统/池上限（`too_large`）：直接失败，不进入后缀重试；
+  - `ENOMEM`/`EAGAIN`：保留批次在 `pending_wr_q`，等 credit（退避/预算），下轮从 `next_unposted` 续投；
+  - 其它 post 错误、`bad_wr` 无法定位：连接进入 drain（不重试）；
+  - WC 失败：归还 credit、标记对应请求失败；`RETRY_EXC`/`RNR_RETRY_EXC` 等连接级 WC 触发连接 drain。
+- 本 feature 全部发送 WR 使用 `IBV_SEND_SIGNALED`；不做选择性 signaling（与 md/011 约束一致）。
+
+### D15. Attempt 键、epoch 与重复/迟到过滤（参考 §6、§8）
+
+- 每个连接建立时分配 `connection_epoch`（单调递增的运行时代号，可复用现有 `connection_generation` 概念，不持久化）。
+- 所有跨事件关联必须用完整键 `(epoch, request_id)` 匹配；禁止只用低 32 位或低位索引匹配（帧格式保持 011 的 64 位 `request_id` 不变，`epoch` 为本地状态，不写入帧）。
+- 每连接维护有界 `completed_keys` 环（默认 4096）：记录已终态请求的完整键。
+  - 客户端收到响应：在 `inflight_rpc` 找不到但 `completed_keys` 命中 → 丢弃；否则按未知/迟到记录诊断并丢弃（不拆连接）。
+  - 服务端对重复请求（重复首帧/重复小包/重放帧）：若在 `inflight_rpc` 命中且未完成 → 按协议忽略或返回进行中（不重启业务）；若在 `completed_keys` 命中且结果仍缓存 → 返回缓存结果（`result_emitted` 语义保证不重复执行 `Service::CallMethod`）；否则明确返回过期/未知。**判定必须先于任何状态修改**（不得先累加长度/计数再检查重复）。
+  - 环的 `remember` 先去重再写入；淘汰只删除被覆盖位置的旧键，避免重复键误删仍在环内的同一键。
+- `request_id` 在同连接内单调递增（现有 `NextRequestId` 已保证唯一）；连接重建使用新 epoch，旧连接事件即使 `request_id` 撞车也不匹配。
+- 迟到/未知事件只做计数与诊断，不触发重连，不影响其它请求。
+
+### D16. 逻辑终态 vs 物理退休；`replied` 仲裁；MR 三类引用（参考 §8、§9）
+
+- 每个请求有两个独立维度：
+  - **终态通知**（对外可观察）：`done->Run()` / controller 更新，至多一次，由 `result_emitted` 原子标志仲裁（客户端）；服务端由 `replied` 标志仲裁。
+  - **物理退休**（资源可释放）：所有 `WrContext` 已处理、`worker_refs == 0`、`remote_lease_refs == 0`、无队列/CQ 待处理引用。
+- 服务端业务在超时之后完成：超时已发响应则迟到 done 只移出上下文不再发第二份响应；业务/请求/响应对象必须存活到 worker 归还引用（`done_q` 或 closure 的最后引用）。
+- MR/缓冲区回收按三类引用计数（FR-031）：
+  - `local_wr_refs`：本地已接受未退休 WR（SEND 源、READ 目标、WRITE 源、Pull 目标等）各持 1；
+  - `remote_lease_refs`：已向对端公布 addr/rkey 的区间（Pull 客户端源 MR、Push Slot MR）在协议确认前持 1；Pull 源 MR 在收到最终响应后归零；Push Slot 由 Store 权威释放；
+  - `worker_refs`：业务线程、`ready_q`/`done_q`/`completion_q` 项与回调持有。
+  - 三者归零且无待处理 CQ 项时才 `ibv_dereg_mr`/释放；**不以固定 quarantine 时间窗作为 DMA 安全保证**；连接 drain 后若无法证明安全，该 MR 标记隔离、不参与复用（本 feature 无通用 MR 池，隔离等价于延后释放）。
+- READ 数据就绪以每个 READ WR 的成功 completion 计数为准（`completed == expected`），不使用固定 tag 字节；`recv` 控制帧就绪以 `wc.byte_len` 与解析校验为准。
+
+### D17. 控制/响应资源保留与防风暴
+
+- 为控制面保留最小额度：`submit_q` 入口或 `pending_wr_q` 投递时区分类别（控制/响应/数据），控制与响应批次优先于数据批次的 credit 竞争；RQ 低水位补充优先服务控制帧，避免数据流量或失败重试导致 `READY`/响应/关闭控制帧饿死。
+- 重试等待采用退避与总 deadline，不在每轮 poll 重复 post 同一失败批次；连续 post 失败达到阈值进入 drain 并给出明确错误。
+- CQ 深度覆盖该连接可能的最大在途 CQE（含错误/flush completion，深度 ≥ `max_send_wr + max_recv_wr` 的上界或至少留有余量）。
+- 不新增后台重试线程/定时轮；超时与退避在当前 owner 主循环 `check_timeouts_and_connections` 阶段处理（到期扫描），不 sleep。
+
 ## Delivery Stages
 
 ### Stage 0 — 文档与边界修订
@@ -219,10 +289,11 @@ WAIT_RESOURCE --> WAIT_READ --(READ 完成)--> READY --> PROCESSING --> RESPONSE
 - 把默认 `SubmitFramedRequest/SubmitWrite/SubmitFramedResponse` 切换为入队路径；服务端/客户端路径在 fake 后端上跑通 `Probe` 往返。
 - 验收：新增 fake 后端流水线测试（无硬件）：有界拒绝、阶段顺序、唤醒不丢、RECV 低水位补充。
 
-### Stage 3 — 状态机、流控、超时与 teardown
+### Stage 3 — 状态机、流控、重传/去重、超时与 teardown
 
-- 状态机迁移、多 WR 计数、SQ/READ credit 与 `pending_wr_q`、批量 post + `bad_wr` 前缀、超时逻辑失败 + 延迟释放、Close/Stop 幂等与重入。
-- 验收：fake 后端测试覆盖 FR-008/009/010/013/014/015 的每条验收场景；011 既有契约测试（OFF 与 ON 非硬件）仍 PASS。
+- 状态机迁移、多 WR 计数、SQ/READ credit 与 `pending_wr_q`、精确 WR 账本（`next_unposted`/`accepted`/`completed`）、批量 post + `bad_wr` 前缀、错误分类、超时逻辑失败 + 延迟释放、Close/Stop 幂等与重入。
+- epoch + 完整键过滤、每连接 `completed_keys` 环、重复请求不二次业务、迟到响应不二次回调、`replied`/`result_emitted` 仲裁、MR 三类引用（`local_wr_refs`/`remote_lease_refs`/`worker_refs`）。
+- 验收：fake 后端测试覆盖 FR-008/009/010/013/014/015/025~FR-033 的每条验收场景与 SC-007 故障注入矩阵；011 既有契约测试（OFF 与 ON 非硬件）仍 PASS。
 
 ### Stage 4 — 业务/回调分离与真实 Pull/Push 接线
 
@@ -237,7 +308,7 @@ WAIT_RESOURCE --> WAIT_READ --(READ 完成)--> READY --> PROCESSING --> RESPONSE
 | 0 | 文档/范围修订可核对 | 人工核对 `modules/rdma/AGENTS.md`、`module-notes.md` |
 | 1 | `CQUPT_RDMA=ON` 编译链接；OFF 行为；硬件 10 用例 | `cmake --build ... --target rdma_transport_contract_test` + `env -u HTTP_PROXY ... ./tests/rdma_transport_contract_test`（设备可用时） |
 | 2 | fake 后端：队列满、阶段顺序、唤醒、RECV 补充 | 新增 `tests/rdma_pipeline_transport_test.cpp`（或并入 `rdma_transport_contract_test.cpp`） |
-| 3 | 状态机、credit/`bad_wr`、超时延迟释放、Close/Stop | 同上（fake 后端可确定性注入） |
+| 3 | 状态机、精确 WR 账本/`bad_wr`、错误分类、epoch/去重、`replied` 仲裁、MR 三类引用、超时延迟释放、Close/Stop | 同上（fake 后端可确定性注入，含 SC-007 故障注入矩阵） |
 | 4 | 业务/回调分离、真实 Pull/Push | fake 测试 + 设备环境硬件用例；`CQUPT_RDMA=OFF` 全量 `ctest` 回归 |
 
 - 测试入口：`tests/CMakeLists.txt` 既有 `rdma_transport_contract_test` + 新增流水线测试 target（若新文件）。
@@ -263,7 +334,7 @@ modules/rdma/
 ├── rdma_connection.h/.cpp          # 默认提交路径接流水线；可选回调执行器
 ├── rdma_server.h/.cpp              # 默认响应路径接流水线；业务执行器；接受连接 owner
 ├── rdma_rpc_controller.h/.cpp      # 增补连接上下文访问
-├── rdma_memory_region.*            # 不变（不动 MR 语义）
+├── rdma_memory_region.*            # 不变（MR 注册语义不变；三类引用计数在 pipeline 层）
 └── rdma_slot_pool.*                # 不变
 modules/store/node/storage_rdma_service.*  # 真实 ReadBackend 接入 + controller 取连接资源
 apps/storage_node_app.cpp           # 装配业务执行器 / 连接资源（最小改动）
@@ -285,3 +356,4 @@ AGENTS.md                           # SPECKIT 上下文指向 015 plan
 | 新增 `rdma_pipeline.h/.cpp` 与 `rdma_transport_backend.h` | 平台无关核心需可被 fake 后端在无硬件环境测试，且满足"平台代码集中在 `rdma_transport_linux.cpp`" | 把流水线塞进 `rdma_transport_linux.cpp` 会使核心与 verbs 头强耦合，无硬件无法编译/测试 |
 | `RdmaServer` 增补可选业务执行器 / `RdmaConnection` 增补可选回调执行器 | 业务与用户回调不得在 owner/CQ 路径执行；需可注入现有执行器而不新建通用线程池 | 只能默认在 owner 内联执行会使 `ChunkStore::WriteChunk()` 等慢操作阻塞 CQ，违背 md §4 |
 | `RdmaRpcController` 增补连接上下文 | 单 `Service*` 模型下需要每连接的 ReadBackend/SlotPool，不引入 service registry/factory | 每连接创建 service 实例需要工厂/注册机制，违 011 单 service 约束；全局共享资源会破坏 per-client 隔离 |
+| 新增 `TxBatch` 账本、`completed_keys` 环与 MR 三类引用计数 | 错误恢复必须避免重投已接受 WR、重复执行业务、提前回收仍被 DMA 访问的 MR | 仅靠整批重试/单桶延迟释放会出现 credit 失真与 use-after-free；固定 quarantine 时间窗不能证明 DMA 安全 |

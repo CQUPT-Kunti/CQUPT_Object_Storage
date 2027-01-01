@@ -105,3 +105,24 @@ env -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy \
 | `completion_q` 容量 | 256 | 满则留 `inflight_rpc` 下轮转出 |
 | CQ poll 批量 | 32 | `ibv_poll_cq` 批量 |
 | post 批量 | 16 | `flush_pending_wr` 批量 |
+| 完成键环容量 | 4096 | 每连接 `completed_keys`（最近终态键，去重/迟到过滤） |
+| 连续 post 失败阈值 | 8 | 超过则连接进入 drain，不无限重试 |
+
+## 重传/去重/故障注入（SC-007）
+
+新增契约 `contracts/retry-and-dedup.md`；对应 fake 后端用例应能确定性注入以下场景（无硬件）：
+
+| 场景 | 注入方式 | 期望 |
+|---|---|---|
+| 部分提交 `bad_wr` 前缀续投 | fake 后端对 5 WR 批次依次返回 `bad_wr=idx2`、`bad_wr=idx4` | 每 WR 只被接受一次（提交起点 0→2→4），credit 无泄漏 |
+| `bad_wr` 指向 0 | 第一次 post 返回错误且 `bad_wr`=首节点 | 从头重试，credit 不扣减 |
+| `bad_wr` 不在链表 | 返回错误且 `bad_wr` 非本批 | 连接进入 drain，不重试 |
+| `ENOMEM`/`EAGAIN` | fake 返回对应错误 | 批次留在 pending，等 credit 后续投 |
+| 重复首帧/重复小包 | 同 `(epoch, request_id)` 再送入一帧 | 不二次 `Service::CallMethod`；计数不重复；返回缓存或过期/未知 |
+| 迟到响应 | 响应到达前令请求超时 | `done` 不二次调用；迟到帧被 `completed_keys` 吸收 |
+| 迟到业务 done | 业务回调在超时/stop 之后才到达 | 不发送第二份响应；对象在引用归零后释放 |
+| 旧 epoch 事件 | 用旧 `connection_generation` 构造 CQE/FINISH | 忽略，不删新请求、不释放新 MR |
+| 远端 READ 未确认 | 请求超时但 `remote_lease_refs > 0` | MR 不回池、不复用 |
+| 控制资源竞争 | 数据流量占满 SQ，另发控制响应 | 控制/响应预留额度可推进；无饿死 |
+
+实现落地后这些用例放在 `tests/rdma_pipeline_transport_test.cpp`（fake 后端），运行方式见上文。

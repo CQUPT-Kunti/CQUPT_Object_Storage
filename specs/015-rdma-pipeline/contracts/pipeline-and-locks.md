@@ -52,7 +52,7 @@
 
 ## 5. 流控与 WR 契约
 
-- 在途 SQ WR（SEND+READ+WRITE）数 MUST ≤ `max_send_wr`；`sq_available` 只在成功 post 后减、在对应 CQE 处理后加。
+- 在途 SQ WR（SEND+READ+WRITE）数 MUST ≤ `max_send_wr`；`sq_available` 按 `TxBatch` 中 provider 实际接受的 WR 数扣减、按已退休 CQE 归还（精确账本与 `bad_wr` 语义见 `retry-and-dedup.md` §2）。
 - `read_outstanding` MUST ≤ `min(max_rd_atomic, 配置上限)`；只由 RDMA READ 占用/归还。
 - RQ 投递数 MUST ≤ `max_recv_wr`；低于低水位时补充。
 - 一个请求 MAY 有多个 WR；`RequestContext` 记录 `expected_wr`/`completed_wr`/`outstanding_wr`；仅当 `completed_wr == expected_wr && outstanding_wr == 0` 才允许推进到下一状态。
@@ -85,7 +85,7 @@ WAIT_RESOURCE --> WAIT_READ --(READ 完成)--> READY --> PROCESSING --> RESPONSE
 ## 7. 超时与回收契约
 
 - 每个请求 MUST 有 deadline（默认 5000 ms）。过期后 MUST 先标记 `FAILED` 并转入 `completion_q`，保证 `done` 至多一次。
-- 超时后的 MR/buffer MUST 延迟到对应 WR completion（含 flush）与业务引用归零之后释放；MUST NOT 提前 `ibv_dereg_mr`/`free`。
+- 超时后的 MR/buffer MUST 延迟到对应 WR completion（含 flush）与业务引用归零之后释放；MUST NOT 提前 `ibv_dereg_mr`/`free`。完整的三类引用（`local_wr_refs`/`remote_lease_refs`/`worker_refs`）、终态仲裁（`result_emitted`/`replied`）与重复/迟到过滤见 `retry-and-dedup.md` §4–§6。
 - `Close()` / `Stop()` MUST 按以下顺序执行并可在重复调用下幂等：
   1. 置停止标志并拒绝新任务（后续 `CallMethod`/`Submit` 立即失败）；
   2. 停止/断开连接，触发 QP flush；

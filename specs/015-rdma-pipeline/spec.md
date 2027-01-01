@@ -32,6 +32,9 @@
 - **G-4 无超时与延迟回收**：超时直接失败会误释放仍被在途 WR 访问的 MR/buffer。
 - **G-5 网络线程与业务/回调耦合**：`OnRpcRequest` 与 CQ 路径直接调用业务与 `done`，不满足"不在 CQ poll 中执行用户回调"与慢业务隔离。
 - **G-6 真实 ReadBackend 缺失**：`StorageRdmaService` 的 `StorageRdmaReadBackend` 仅有测试替身，Pull 在真实后端上不可用。
+- **G-7 无精确 WR 提交账本**：批量 post 失败时（`bad_wr`）没有"已接受前缀"的精确计数与逐 WR 状态，credit 可能在整批失败时泄漏或误扣；缺少"准备一次、提交后缀"的分离。
+- **G-8 无 attempt 级去重与迟到过滤**：没有 connection epoch + 完整 key 的一致性校验与最近完成 key 记忆，无法区分迟到响应/重复请求/旧连接残留事件。
+- **G-9 逻辑完成与物理退休未分离**：超时、业务迟到完成、响应已发/重发缺少 `replied`/`result_emitted` 仲裁；MR 只有"延迟释放"的笼统说法，没有 `local_wr_refs`/`remote_lease_refs`/`worker_refs` 三类引用。
 
 ### Non-Goals
 
@@ -41,6 +44,8 @@
 - 不把 `modules/rdma/` 依赖到 ChunkStore/Metadata/Raft/View。
 - 不做 benchmark/stress 验收；不做多网络 owner/多线程共享队列扩展。
 - 不新增独立 metrics 平台；只保留轻量诊断计数与明确错误文本。
+- 不做跨连接/跨重启的业务 exactly-once：不引入持久化 operation key、服务端幂等结果表、响应结果缓存持久化、断点续传 chunk bitmap；不引入 `WRITE_WITH_IMM` finish/lease 协议或对称大包 READ 协议（沿用 011 的控制帧 + Pull READ / Push WRITE+PUSH_READY）。
+- 不做连接级自动重连与 epoch 迁移（epoch 只用于过滤迟到/旧连接事件，不用于重建连接后自动重放）。
 
 ### Platform Scope
 
@@ -61,6 +66,11 @@
 - 服务端 `Stop()` 时仍有在途请求/业务执行：确定性失败剩余请求，不崩溃、不泄漏。
 - 控制帧超过固定 RECV buffer 容量：明确拒绝并报告，不得截断后继续解析。
 - RECV buffer 被业务线程直接引用期间：不得立即 repost 覆盖。
+- `bad_wr` 指向不在本批链表中的位置（provider 契约异常）：提交状态未知，必须进入 drain，禁止整批重试。
+- 旧连接（旧 epoch）的 CQE/FINISH/迟到帧到达新连接或新 generation：必须被忽略，不能删除新请求或释放新 MR。
+- 同一请求重复到达（重复首片/重复小包）或同一响应迟到：业务不得二次执行，`done` 不得二次调用，长度/计数不得重复累加。
+- 超时后业务才完成（迟到 done）：只允许一次终态通知，不得再发第二份响应；业务对象存活到 worker 归还引用。
+- 请求已超时/连接已 drain，但源 MR 仍被远端 READ 或本地 WR 引用：不得复用或回池。
 
 ## User Scenarios & Testing
 
@@ -130,6 +140,26 @@
 3. **Given** 服务端 `Stop()` 时有在途请求，**When** 停止流程执行，**Then** 请求被确定性失败/完成，owner 线程 join，无崩溃。
 4. **Given** 同一 RPC 同时遭遇超时与 completion，**When** 两者竞争，**Then** `done` 仍只执行一次。
 
+### User Story 5 — 重传与去重：不重发已提交 WR、不重复执行业务 (Priority: P5)
+
+作为可靠性负责人，我要求错误恢复分层清晰：RC 链路丢包由 RNIC 处理；本地批量 post 失败只补提交 `bad_wr` 之后未接受的后缀并精确扣还 credit；超时/断连只做 attempt 级逻辑失败，迟到响应/重复请求/旧 epoch 事件不触发二次业务或二次回调，MR 只有在本地 WR、远端访问许可与业务引用全部归零后才回收。
+
+**Why this priority**: 错误恢复最容易造成静默数据损坏（重复写、提前回池、旧 DMA 覆盖新请求）；没有这套约束，前面四层流水线里的"成功路径"不可信。
+
+**Independent Test**: fake 后端注入 `bad_wr=2` 再 `bad_wr=4`、`bad_wr=0`、失败 WC、超时后迟到 done、重复/迟到响应、旧 epoch CQE 与 FINISH；验证每个 WR 恰好被 provider 接受一次、credit 不泄漏、业务执行与 `done` 各至多一次、MR 在引用归零前不回收。
+
+**Acceptance Scenarios**:
+
+1. **Given** 5 个 SEND WR 的批次，第一次 post 在 `bad_wr` 指向第 2 个时失败，**When** 下一轮重试，**Then** 只提交第 2 个及之后的后缀，第 0、1 个不重投，SQ credit 只按实际接受数扣减。
+2. **Given** 第一次 post 即 `bad_wr=0`（无任何 WR 被接受），**When** 重试，**Then** 允许从 0 重新提交，不消耗 credit。
+3. **Given** 同一批次第二次 post 仍在 `bad_wr` 指向第 4 个时失败，**When** 再次重试，**Then** 提交起点为 4，已接受前缀的 completion 不丢失。
+4. **Given** `bad_wr` 指向不在本批链表中的 WR（provider 契约异常），**When** 处理返回，**Then** 连接进入 drain，禁止整批重试。
+5. **Given** 同一请求帧（相同 epoch + 完整 key）重复到达，**When** 服务端处理，**Then** 返回既有结果或忽略，业务不二次执行，长度/计数不重复累加。
+6. **Given** 客户端已超时的请求随后收到迟到响应，**When** 响应到达，**Then** 被忽略，`done` 不再执行。
+7. **Given** 服务端业务在超时之后才完成，**When** 迟到 done 到达，**Then** 不再发送第二份响应，业务对象在最后一个引用归还后才释放。
+8. **Given** 旧连接 epoch 的 CQE/FINISH 到达新连接或新 generation，**When** 校验 key，**Then** 不匹配即忽略，不删新请求、不释放新 MR。
+9. **Given** 一个被远端 READ 的源 MR 已收到逻辑超时但尚未确认远端访问结束，**When** 该 MR 被放入回收候选，**Then** 在所有引用归零前不得回池或被新请求复用。
+
 ## Requirements
 
 ### Functional Requirements
@@ -158,6 +188,16 @@
 - **FR-022**: 诊断 MUST 至少提供明确错误文本与轻量 per-connection 计数（队列深度、SQ/RQ 可用 credit、READ outstanding、CQ 批量大小、每阶段耗时/次数为可选增量）；MUST NOT 引入独立 metrics 框架或指标平台。
 - **FR-023**: 本 feature MUST NOT 引入 `WRITE_WITH_IMM` 业务语义、SRQ、选择性 signaling、多网络 owner、共享 CQ、自动重连、读路径 RDMA、benchmark/stress 门禁。
 - **FR-024**: 任何 Linux 专项实现 MUST 在文档中标注，并保留 `CQUPT_RDMA=OFF` 的既有可运行路径；不得删改、跳过或弱化既有测试断言。
+- **FR-025**: 错误恢复 MUST 按三层职责区分，不得混用：RC 链路丢包由 RNIC 处理（应用不因为一次丢包就重发 RPC）；本地批量 post 失败只补提交 `bad_wr` 之后未被 provider 接受的后缀；RPC/业务重试只作为新的 attempt 或显式失败返回，并按总 deadline 与次数约束。本 feature MUST NOT 引入自动重连框架或后台重试线程。
+- **FR-026**: 每个多 WR 批次 MUST 维护精确账本（`next_unposted` / `accepted` / `completed`）：credit 只按 provider 实际接受的 WR 数扣减，completion 只按实际退休数归还；不得在 post 失败时按整批 `n_wrs` 记账。`bad_wr` 无法对应到本批链表节点（provider 契约异常）时 MUST 进入连接 drain，严禁整批重试。
+- **FR-027**: 错误分类 MUST 区分：预分配/MR 池不足、超过容量上限（`too_large`）不走后缀重试；post 返回 `ENOMEM`/`EAGAIN` 时保留批次等待 SQ credit；post 返回其它错误时进入 drain；WC 失败（`RETRY_EXC`/`RNR_RETRY_EXC` 等）视为连接级失败，停止提交并进入收尾，不把失败 WR 当作"完全未执行"重发。不得依据错误文本决定是否拆分连接。
+- **FR-028**: 所有跨连接/跨事件关联 MUST 使用完整键 `(connection_generation/epoch, request_id)` 匹配，MUST NOT 仅用低 32 位或低位索引匹配；旧 epoch 的 CQE、FINISH、迟到响应/请求 MUST 被忽略，不得删除新请求或释放新 MR。每个连接维护有界"最近完成键"环形集合（默认容量 4096，可配置），用于丢弃迟到响应与重复请求；环满时按最旧淘汰，重复写入不得误删仍在环内的同一键。
+- **FR-029**: 服务端对重复请求（同一 epoch + 完整键的重复首帧、重复小包或重放帧）MUST 不得二次调用业务：若请求仍在处理中按协议返回进行中/忽略；若已完成且结果仍可提供则返回缓存结果，否则返回明确过期/未知；任何情况下不得重复增加分片计数、长度或再次触发 READ 提交。
+- **FR-030**: 终态通知 MUST 由 owner 仲裁且至多一次：每个请求有 `result_emitted`（服务端另有 `replied`）标志，超时、连接失败、正常完成、业务迟到完成相互竞争时只允许第一次生效。服务端业务在超时之后完成时 MUST NOT 再发送第二份响应；业务对象与输入 buffer MUST 保留到 worker 归还引用。
+- **FR-031**: MR/缓冲区回收 MUST 依据三类引用计数：`local_wr_refs`（本端已接受未退休 WR）、`remote_lease_refs`（已公布 addr/rkey、对端仍可能访问的租约）、`worker_refs`（业务/队列/调用方引用）；三者全部归零并确认无待处理 CQ/队列项后才可 `ibv_dereg_mr`/释放/复用。MUST NOT 用固定 quarantine 时间窗作为 DMA 安全保证；若无法证明安全，隔离对象不得被新请求复用。
+- **FR-032**: 必须为控制/响应帧保留最小 SQ 与 RQ 额度，避免数据流量或失败重试耗尽资源导致控制消息（含 READY/关闭）永久饿死；CQ 深度 MUST 覆盖共享该 CQ 的潜在 CQE（含错误/flush）。重试等待必须有退避与总 deadline，MUST NOT 在每轮 poll 中重复 post 同一失败批次。
+- **FR-033**: READ 数据就绪 MUST 以每个 READ WR 的成功 completion 计数为准；MUST NOT 用固定 tag/sentinel 字节作为数据就绪或释放 MR 的依据（tag 只能作为诊断辅助，不能替代 completion 计数）。
+- **FR-034**: 业务幂等边界 MUST 明确：传输层只做到 attempt 级去重与终态一次；chunk 业务幂等继续由既有 `ChunkStore::WriteChunk()` 的 identity/checksum 语义承担。跨连接/跨重启的业务 exactly-once、持久化 operation key、响应结果持久缓存与断点续传 chunk bitmap 属于非目标。
 
 ### Key Entities
 
@@ -170,6 +210,11 @@
 - **TransportBackend**：平台抽象（CM 连接 + verbs 资源 + post/poll + 唤醒），Linux 实现在 `rdma_transport_linux.cpp`，OFF 后端实现 unavailable。
 - **ServerRequestState / ClientRequestState**：FR-009/FR-010 的状态集合。
 - **RdmaRpcHeader / PendingRpc / ServerRpcContext**：沿用 011 现有实体，不改变帧语义。
+- **ConnectionEpoch / AttemptKey**：连接建立时的代号与 `(epoch, request_id)` 完整键，用于过滤旧连接/迟到事件；不持久化。
+- **CompletedKeyRing**：每连接有界最近完成键集合（默认 4096），支持 `contains`/`remember` 与最旧淘汰，用于丢弃迟到响应与重复请求。
+- **TxBatch / WrLedger**：批量 WR 账本（`next_unposted` / `accepted` / `completed` / `retired`），按 provider 接受数扣 credit、按 retirement 归还。
+- **MrLease**：MR 引用分类计数（`local_wr_refs` / `remote_lease_refs` / `worker_refs`）与租约标识（epoch + lease_id），三者归零才允许回收。
+- **TerminalArbitration**：`result_emitted`（客户端/通用）与 `replied`（服务端）标志，保证终态通知至多一次。
 
 ## Success Criteria
 
@@ -181,6 +226,7 @@
 - **SC-004**: `CQUPT_RDMA=OFF` 下 `rdma_transport_contract` 及 011 既有回归测试通过（通过只报 PASS，不吞失败）。
 - **SC-005**: 代码结构检查通过：每连接不共享 CQ、不新增跨连接共享 runtime/task scheduler/独立 timeout wheel；流水线核心不 include verbs/CM 头文件（可由 fake 后端编译）。
 - **SC-006**: 真实后端下 `StorageRdmaService` Pull（READ）与 Push（WRITE→READY）路径在硬件测试中可执行并返回 durable 结果（无设备时记录为待环境验证项，不伪造通过）。
+- **SC-007**: fake 后端故障注入测试覆盖并通过 FR-025~FR-033 的验收矩阵：`bad_wr=2` 再 `bad_wr=4` 时 5 个 WR 各被接受一次且提交起点依次为 0/2/4、credit 不泄漏；`bad_wr=0` 从头重试且不扣 credit；`bad_wr` 未知节点进入 drain；重复/迟到帧不二次执行业务或二次回调；超时后迟到 done 不二次响应；旧 epoch 事件被忽略；MR 在 `local_wr_refs`/`remote_lease_refs`/`worker_refs` 未归零前不回收。
 
 ## Assumptions
 

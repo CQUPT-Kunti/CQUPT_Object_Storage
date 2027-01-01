@@ -122,6 +122,53 @@
 
 **Rejected**: 只依赖硬件门控测试；在测试里 mock `ibv_*` 符号（比 fake 后端接口更脆弱，且不验证真实调用顺序缺陷）。
 
+## Decision 12: 重传分层与精确 WR 账本（来自 fastblock_rdma_retry_reliability.md）
+
+**Decision**: 明确三层恢复，互不混用：L1 RC 链路丢包由 RNIC 处理；L2 本地 `ibv_post_send` 失败只补提交 `bad_wr` 之后的后缀；L3 RPC 超时/失败只是 attempt 终态，不自动重放。引入 `TxBatch` 精确账本（`next_unposted`/`accepted`/`completed`/`retired`），credit 只按 provider 实际接受数扣减，completion 按退休数归还。
+
+**Why**: 源码分析指出两个真实风险：① 整批失败就重试会重复提交已被接受的前缀（重复 SEND/READ 甚至错位）；② 按 `n_wrs` 而非实际接受数记账会让 credit 失真。`ibv_post_send(3)` 的 `bad_wr` 语义正好给出"已接受前缀 / 未接受后缀"的边界。另外该文档的"建议实现"指出 WR 构造一次后不移动，SGE/next 指针保持稳定——重试只重建待提交后缀的链接，不改写已被 RNIC 使用的 WR/MR 内容。
+
+**事实核对（本项目）**: 当前 `RdmaConnection::SubmitWrite` 单 WR 无批量，`RdmaServer::SubmitFramedResponse` 单帧单 SEND；流水线把"批量"引入后才会出现部分提交。当前 `RdmaMemoryRegion` 在 post 之后不迁移语义，`RdmaSlotPool` 由 Store 持有 MR。
+
+**Rejected**: 整批重试（会重复提交已接受前缀）；失败即整批丢回队列；把 `accepted == wrs.size()` 当作 Request 完成；按 `n_wrs` 扣 credit。
+
+## Decision 13: epoch + 完整键 + 完成键环做迟到/重复过滤
+
+**Decision**: 每连接建立时分配 `connection_epoch`（运行时代号）；所有跨事件关联使用完整键 `(epoch, request_id)`，不引入低 32 位/位域匹配（保持 011 的 64 位 `request_id` 帧格式不变，epoch 只在本地状态）。每连接维护有界 `completed_keys` 环（默认 4096）判断迟到/重复。重复帧的判定必须先于任何状态修改（不得先累加长度/计数再查重）。
+
+**Why**: 源码分析显示 Fastblock 的 ring/位图在"重复首片/重复小包"和"先累加再查重"上存在可被利用的缺口；本项目的 `RdmaConnection::OnRpcResponse` 目前对未知 `request_id` 直接忽略（`TakePendingRpc` 失败即返回），但没有 epoch 概念，也没有"最近完成键"来区分迟到响应与未知帧。补 epoch 后，即便连接重建后 `request_id` 从 1 重来，旧连接事件也不会误配。
+
+**事实核对**: `PendingRpc` 在 `pending_rpcs_` 中按 `request_id` 匹配；`RdmaServer::OnRpcRequest` 目前对重复 `request_id` 没有检测（直接新建 `ServerRpcContext` 并调用业务）。本 feature 需增加服务端在 `inflight_rpc`/`completed_keys` 的命中处理（返回缓存/忽略/进行中，不得二次 `CallMethod`）。011 的 `OnRpcRequest` 面对 in-process 测试直接调用，未传 epoch；兼容做法：in-process 路径 epoch 固定为本连接默认值，测试不受影响。
+
+**Rejected**: 只按低位索引匹配；无界完成集合；发现重复就关闭连接；为了去重而改动 `rdma.proto` 字段（不必要，key 由本地状态补充）。
+
+## Decision 14: 逻辑终态与物理退休分离；MR 三类引用
+
+**Decision**: 终态通知（`done`/controller / 服务端响应）由 `result_emitted`/`replied` 仲裁，至多一次；物理退休（WR 全部完成、`worker_refs==0`、`remote_lease_refs==0`、队列/CQ 无引用）独立判断。MR/缓冲区回收以 `local_wr_refs` + `remote_lease_refs` + `worker_refs` 三类计数归零为准；不用固定 quarantine 时间窗充当 DMA 栅栏；无法证明安全时隔离不重用。
+
+**Why**: 源码分析指出"超时回调完毕只是逻辑结束，原 QP 可能尚有 WR、对端仍在 READ 暴露 MR"，并给出 Fastblock 中 `enqueue_reply` 提前 `forget_rpc_task`、deregister 前未等远端 finish 的风险示例；同时其 `timeout_inflight_task` 保留原 task 到 `handle_rpc_done` 并靠 `replied` 防二次响应，是值得借鉴的"逻辑完成与生命周期分离"。
+
+**事实核对**:
+- 现有 `StorageRdmaService` 已有 `PullContext`/`PushContext` 与 `finished` 原子标志，`done` 调用后释放对象；本 feature 的 `replied` 语义需要在超时/迟到路径上也成立（超时由 owner 发起，业务 `done` 经 `done_q` 迟到）。
+- 现有 `RdmaConnection::PushChunk` 的 WRITE completion 回调直接调 `CallMethod` 发 READY；流水线后该回调改由 owner 在 CQE 处理中触发，仍同一 RC QP。
+- `RdmaMemoryRegion` 的 `Release()` 目前只看自身状态；本 feature 不改其状态机，引用计数在 pipeline 侧维护（`MrLease`）。
+
+**Rejected**: 超时即释放 MR；固定 1 秒 quarantine 当安全保证；由业务线程直接释放仍被硬件访问的 MR；把 `replied` 放业务侧（会与 owner 的超时竞争）。
+
+## Decision 15: 错误分类、控制资源保留与防风暴
+
+**Decision**:
+- 错误分类：预分配/MR 注册失败、`too_large` → 立即失败，不重试；post `ENOMEM`/`EAGAIN` → 保留批次等 credit（从 `next_unposted` 续投）；其它 post 错误或 `bad_wr` 无法定位 → 连接 drain；WC `RETRY_EXC`/`RNR_RETRY_EXC` 等 → 连接级失败，停止提交、进入收尾。
+- 为控制/响应帧保留最小 SQ 与 RQ 额度；数据批次与失败重试不得耗尽控制资源。
+- 重试等待有退避与总 deadline；不在每轮 poll 重复 post 同一失败批次；不新增后台重试线程（本 feature 不自动重连）。
+- READ 就绪以每个 READ WR 的 completion 计数为准，不用固定 tag 作为数据就绪/释放依据；成功/失败 WC 都先检查 `status`，失败 WC 不读未定义 opcode（现有 FR-006）。
+
+**Why**: 源码分析对照表给出"RC 瞬时丢包、ENOMEM、池不足、太多、timeout、业务超时、WC 失败、迟到/未知 key、解析/参数错误"的不同处理；并指出 SELECTIVE SIGNALING 与失败 WC 过滤的不安全做法。我们的设计已经采用"全部 signaled"与"先 status 后 opcode"，此处把错误分类和资源保留补成契约。
+
+**事实核对**: 现有 `RdmaConnection::CallMethod` 的失败路径有"序列化失败 / request_id 耗尽 / 注册失败 / SubmitFramedRequest 失败"几类；`RdmaServer` 当前对任何请求都直接走 descriptor+prototype；`OnRpcRequest` 在 `stopped_` 时直接 return（不回响应）。本 feature 新增"队列满/资源不足/连接 drain"三类后必须保持既有行为：未连接或关闭时 `done` 立即一次。
+
+**Rejected**: 一个 `if (error == ENOMEM) retry` 式统一处理；为每种错误都建独立重试队列；错误字符串匹配判断是否拆连接。
+
 ## Remaining Tuning Decisions
 
 - 默认超时时间（当前建议 5000 ms）、队列容量、RECV buffer 大小与数量可在实现后按压测调整，不作为协议语义。
