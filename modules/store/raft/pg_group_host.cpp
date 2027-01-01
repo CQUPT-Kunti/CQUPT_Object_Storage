@@ -126,6 +126,21 @@ namespace storedemo
                 continue;
             }
 
+            const auto group_id = GroupIdForPg(group.pg_id);
+            std::error_code ec;
+            std::filesystem::create_directories(
+                std::filesystem::path(options_.data_root) /
+                    raftdemo::GroupDirectoryName(group_id) / "snapshots",
+                ec);
+            if (ec)
+            {
+                diagnostics_.push_back(GroupHostDiagnostic{
+                    .pg_id = group.pg_id,
+                    .phase = "create",
+                    .message = "create snapshot directory failed: " + ec.message()});
+                continue;
+            }
+
             raftdemo::NodeConfig node_config;
             node_config.node_id = local->raft_id;
             node_config.address = local->raft_address;
@@ -156,7 +171,6 @@ namespace storedemo
                 group.pg_id, options_.chunk_store, options_.max_chunk_bytes);
             group_options.auto_start = true;
 
-            const auto group_id = GroupIdForPg(group.pg_id);
             const auto create_result =
                 manager_->CreateGroup(group_id, std::move(group_options));
             if (!create_result.ok())

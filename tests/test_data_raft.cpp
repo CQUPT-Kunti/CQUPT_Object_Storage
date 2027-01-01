@@ -704,6 +704,24 @@ namespace
         gate_sm.OnInternalEntryApplied(9, 3);
         EXPECT_EQ(gate_sm.SaveSnapshot(dir + "/gate.snapshot").status,
                   raftdemo::SnapshotStatus::kCorruptedData);
+
+        // 已有内存状态时加载坏快照失败，不得改动内存边界与检查点。
+        EXPECT_EQ(restored.LoadSnapshot(corrupted_path).status,
+                  raftdemo::SnapshotStatus::kCorruptedData);
+        EXPECT_EQ(restored.GetAppliedBoundary()->index, 5U);
+        EXPECT_EQ(restored.ChunkCount(), 1U);
+
+        // 保存前 ChunkStore 缺块必须失败且不写出快照文件。
+        storedemo::DeleteChunkRequest delete_request;
+        delete_request.request_id = "delete-before-snapshot";
+        delete_request.chunk_id = identity.chunk_id;
+        delete_request.reason = "test-missing-chunk";
+        ASSERT_EQ(store->DeleteChunk(delete_request).status,
+                  StorageNodeStatusCode::kOk);
+        const auto missing_snapshot_path = dir + "/missing_chunk.snapshot";
+        EXPECT_EQ(restored.SaveSnapshot(missing_snapshot_path).status,
+                  raftdemo::SnapshotStatus::kCorruptedData);
+        EXPECT_FALSE(std::filesystem::exists(missing_snapshot_path));
     }
 
     // ---------------- US1 cluster integration helpers ----------------
@@ -912,8 +930,11 @@ namespace
     public:
         explicit Us1Cluster(const std::uint32_t pg_count = kPgCount,
                             const std::size_t max_chunk_bytes =
-                                kClusterMaxChunkBytes)
-            : pg_count_(pg_count), max_chunk_bytes_(max_chunk_bytes)
+                                kClusterMaxChunkBytes,
+                            const std::uint64_t snapshot_log_threshold = 100)
+            : pg_count_(pg_count),
+              max_chunk_bytes_(max_chunk_bytes),
+              snapshot_log_threshold_(snapshot_log_threshold)
         {
             const std::size_t port_count =
                 static_cast<std::size_t>(pg_count_) * kReplicaCount +
@@ -938,77 +959,24 @@ namespace
 
             for (std::size_t i = 0; i < nodes_.size(); ++i)
             {
-                auto &node = nodes_[i];
-                const bool large_entries =
-                    max_chunk_bytes_ > (1024U * 1024U);
-                const auto election_min =
-                    large_entries ? std::chrono::milliseconds(1200)
-                                  : std::chrono::milliseconds(200);
-                const auto election_max =
-                    large_entries ? std::chrono::milliseconds(2000)
-                                  : std::chrono::milliseconds(400);
-                const auto heartbeat =
-                    large_entries ? std::chrono::milliseconds(100)
-                                  : std::chrono::milliseconds(50);
-                const auto rpc_deadline =
-                    large_entries ? std::chrono::milliseconds(3000)
-                                  : std::chrono::milliseconds(300);
-                node.host = std::make_unique<PgGroupHost>(PgGroupHostOptions{
-                    .layout = layout_,
-                    .local_store_id = node.store_id,
-                    .data_root = std::filesystem::path(
-                        base_dir_ + "/node-" + std::to_string(i) + "/raft"),
-                    .chunk_store = node.store,
-                    .max_chunk_bytes = max_chunk_bytes_,
-                    .snapshot_log_threshold = 100,
-                    .heartbeat_interval = heartbeat,
-                    .election_timeout_min = election_min,
-                    .election_timeout_max = election_max,
-                    .rpc_deadline = rpc_deadline,
-                });
-                const auto start_result = node.host->Start();
-                if (start_result.created_groups != pg_count_ ||
-                    !start_result.diagnostics.empty())
-                {
-                    throw std::runtime_error(
-                        "failed to start PG group host: " +
-                        DiagnosticText(start_result.diagnostics));
-                }
-                node.gateway = std::make_shared<DataGroupWriteGateway>(
-                    node.host.get(),
-                    layout_,
-                    node.store_id,
-                    max_chunk_bytes_);
-                node.service = std::make_unique<StorageNodeService>(
-                    node.store,
-                    node.store_id,
-                    nullptr,
-                    node.gateway);
+                InitHostAndService(i);
             }
-
-            // grpc 服务在网关与 host 就绪后启动（axis: leader hint 依赖 layout data_endpoint）。
             for (std::size_t i = 0; i < nodes_.size(); ++i)
             {
-                auto &node = nodes_[i];
-                const auto endpoint = EndpointForStore(node.store_id);
-                grpc::ServerBuilder builder;
-                const int max_message_bytes = static_cast<int>(
-                    max_chunk_bytes_ + (1024U * 1024U));
-                builder.SetMaxReceiveMessageSize(max_message_bytes);
-                builder.SetMaxSendMessageSize(max_message_bytes);
-                builder.AddListeningPort(endpoint,
-                                         grpc::InsecureServerCredentials());
-                builder.RegisterService(node.service.get());
-                node.server = builder.BuildAndStart();
-                if (node.server == nullptr)
-                {
-                    throw std::runtime_error("failed to start data server " +
-                                             endpoint);
-                }
-                node.client = std::make_unique<StorageNodeClient>(
-                    grpc::CreateChannel(endpoint,
-                                        grpc::InsecureChannelCredentials()));
+                InitServerAndClient(i);
             }
+        }
+
+        void RestartNode(const std::size_t index)
+        {
+            auto &node = nodes_.at(index);
+            StopNode(&node);
+            node.client.reset();
+            node.service.reset();
+            node.gateway.reset();
+            node.host.reset();
+            InitHostAndService(index);
+            InitServerAndClient(index);
         }
 
         ~Us1Cluster()
@@ -1044,6 +1012,14 @@ namespace
 
         clusterdemo::PgLayout &layout() { return layout_; }
         std::vector<ClusterNode> &nodes() { return nodes_; }
+
+        std::filesystem::path SnapshotDir(const std::size_t index,
+                                          const std::uint32_t pg_id) const
+        {
+            return std::filesystem::path(base_dir_) /
+                   ("node-" + std::to_string(index)) / "raft" /
+                   ("DATA_" + std::to_string(pg_id)) / "snapshots";
+        }
 
         std::string EndpointForStore(const std::string &store_id) const
         {
@@ -1136,8 +1112,82 @@ namespace
         }
 
     private:
+        void InitHostAndService(const std::size_t i)
+        {
+            auto &node = nodes_[i];
+            const bool large_entries =
+                max_chunk_bytes_ > (1024U * 1024U);
+            const auto election_min =
+                large_entries ? std::chrono::milliseconds(1200)
+                              : std::chrono::milliseconds(200);
+            const auto election_max =
+                large_entries ? std::chrono::milliseconds(2000)
+                              : std::chrono::milliseconds(400);
+            const auto heartbeat =
+                large_entries ? std::chrono::milliseconds(100)
+                              : std::chrono::milliseconds(50);
+            const auto rpc_deadline =
+                large_entries ? std::chrono::milliseconds(3000)
+                              : std::chrono::milliseconds(300);
+            node.host = std::make_unique<PgGroupHost>(PgGroupHostOptions{
+                .layout = layout_,
+                .local_store_id = node.store_id,
+                .data_root = std::filesystem::path(
+                    base_dir_ + "/node-" + std::to_string(i) + "/raft"),
+                .chunk_store = node.store,
+                .max_chunk_bytes = max_chunk_bytes_,
+                .snapshot_log_threshold = snapshot_log_threshold_,
+                .heartbeat_interval = heartbeat,
+                .election_timeout_min = election_min,
+                .election_timeout_max = election_max,
+                .rpc_deadline = rpc_deadline,
+            });
+            const auto start_result = node.host->Start();
+            if (start_result.created_groups != pg_count_ ||
+                !start_result.diagnostics.empty())
+            {
+                throw std::runtime_error(
+                    "failed to start PG group host: " +
+                    DiagnosticText(start_result.diagnostics));
+            }
+            node.gateway = std::make_shared<DataGroupWriteGateway>(
+                node.host.get(),
+                layout_,
+                node.store_id,
+                max_chunk_bytes_);
+            node.service = std::make_unique<StorageNodeService>(
+                node.store,
+                node.store_id,
+                nullptr,
+                node.gateway);
+        }
+
+        void InitServerAndClient(const std::size_t i)
+        {
+            auto &node = nodes_[i];
+            const auto endpoint = EndpointForStore(node.store_id);
+            grpc::ServerBuilder builder;
+            const int max_message_bytes = static_cast<int>(
+                max_chunk_bytes_ + (1024U * 1024U));
+            builder.SetMaxReceiveMessageSize(max_message_bytes);
+            builder.SetMaxSendMessageSize(max_message_bytes);
+            builder.AddListeningPort(endpoint,
+                                     grpc::InsecureServerCredentials());
+            builder.RegisterService(node.service.get());
+            node.server = builder.BuildAndStart();
+            if (node.server == nullptr)
+            {
+                throw std::runtime_error("failed to start data server " +
+                                         endpoint);
+            }
+            node.client = std::make_unique<StorageNodeClient>(
+                grpc::CreateChannel(endpoint,
+                                    grpc::InsecureChannelCredentials()));
+        }
+
         std::uint32_t pg_count_{0};
         std::size_t max_chunk_bytes_{0};
+        std::uint64_t snapshot_log_threshold_{100};
         clusterdemo::PgLayout layout_;
         std::string base_dir_;
         std::vector<ClusterNode> nodes_;
@@ -2503,4 +2553,163 @@ namespace
         EXPECT_EQ(writes.front().endpoint,
                   cluster.EndpointForStore(leader->store_id));
     }
+
+    TEST(DataRaftUs4Test, SnapshotRestartReplaysWalSuffixAndContinuesWrites)
+    {
+        Us1Cluster cluster(1, kClusterMaxChunkBytes, /*snapshot_log_threshold=*/3);
+        ASSERT_TRUE(cluster.WaitForLeader(0).has_value());
+
+        auto write_pg0_chunk = [&](const std::string &tag,
+                                   const std::string &payload)
+        {
+            const auto identity = MakeChunkForPg(0, tag);
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            while (std::chrono::steady_clock::now() < deadline)
+            {
+                const auto leader = cluster.WaitForLeader(
+                    0, std::chrono::milliseconds(2000));
+                if (!leader.has_value())
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    continue;
+                }
+                auto &node = cluster.nodes()[leader->node_index];
+                const auto response = node.client->WriteChunk(
+                    MakeWriteRequest(identity, payload, "req-" + tag, 0U));
+                if (response.status == StorageNodeStatusCode::kOk &&
+                    response.durable)
+                {
+                    return identity;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            ADD_FAILURE() << "write did not succeed for chunk " << identity.chunk_id;
+            return identity;
+        };
+
+        struct WrittenChunk
+        {
+            ChunkIdentity identity;
+            std::string payload;
+        };
+        std::vector<WrittenChunk> snapshot_chunks;
+        for (int i = 0; i < 3; ++i)
+        {
+            const std::string payload = "us4-snapshot-payload-" + std::to_string(i);
+            const auto identity =
+                write_pg0_chunk("us4snap" + std::to_string(i), payload);
+            snapshot_chunks.push_back({identity, payload});
+        }
+
+        auto snapshot_ready = [&](const std::size_t node_index)
+        {
+            std::error_code ec;
+            const auto root = cluster.SnapshotDir(node_index, 0);
+            if (!std::filesystem::exists(root, ec))
+            {
+                return false;
+            }
+            for (const auto &entry :
+                 std::filesystem::directory_iterator(root, ec))
+            {
+                if (entry.is_directory() &&
+                    std::filesystem::exists(entry.path() / "__raft_snapshot_meta", ec))
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+        ASSERT_TRUE(WaitUntil(
+            [&]()
+            {
+                for (std::size_t i = 0; i < cluster.nodes().size(); ++i)
+                {
+                    if (!snapshot_ready(i))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            },
+            std::chrono::milliseconds(20000)))
+            << "snapshot files were not persisted on all stores";
+
+        // 快照完成后再写 1 个块，形成必须由 WAL 后缀重放的数据。
+        std::vector<WrittenChunk> suffix_chunks;
+        for (int i = 0; i < 1; ++i)
+        {
+            const std::string payload = "us4-wal-suffix-payload-" + std::to_string(i);
+            const auto identity =
+                write_pg0_chunk("us4suffix" + std::to_string(i), payload);
+            suffix_chunks.push_back({identity, payload});
+        }
+        auto all_chunks = snapshot_chunks;
+        all_chunks.insert(all_chunks.end(), suffix_chunks.begin(), suffix_chunks.end());
+        for (const auto &chunk : all_chunks)
+        {
+            ASSERT_TRUE(WaitUntil(
+                [&]()
+                {
+                    return cluster.AllStoresHaveChunk(
+                        chunk.identity.chunk_id,
+                        static_cast<std::uint64_t>(chunk.payload.size()),
+                        ChecksumOf(chunk.payload).value);
+                },
+                std::chrono::milliseconds(10000)))
+                << "chunk did not replicate before restart: " << chunk.identity.chunk_id;
+        }
+
+        for (std::size_t i = 0; i < cluster.nodes().size(); ++i)
+        {
+            cluster.StopNode(i);
+        }
+        for (std::size_t i = 0; i < cluster.nodes().size(); ++i)
+        {
+            cluster.RestartNode(i);
+        }
+
+        const auto new_leader =
+            cluster.WaitForLeader(0, std::chrono::milliseconds(15000));
+        ASSERT_TRUE(new_leader.has_value());
+        for (std::size_t i = 0; i < cluster.nodes().size(); ++i)
+        {
+            auto *sm = cluster.nodes()[i].host->StateMachineForPg(0);
+            ASSERT_NE(sm, nullptr);
+            ASSERT_TRUE(WaitUntil(
+                [&]()
+                {
+                    return sm->ChunkCount() == all_chunks.size();
+                },
+                std::chrono::milliseconds(10000)));
+            const auto boundary = sm->GetAppliedBoundary();
+            ASSERT_TRUE(boundary.has_value());
+            EXPECT_GT(boundary->index, 0U);
+            for (const auto &chunk : all_chunks)
+            {
+                EXPECT_TRUE(sm->FindChunk(chunk.identity.chunk_id).has_value())
+                    << chunk.identity.chunk_id;
+            }
+        }
+
+        const auto recovered_status =
+            cluster.nodes()[new_leader->node_index].host->NodeForPg(0)->GetStatusSnapshot();
+        EXPECT_GT(recovered_status.last_applied, recovered_status.snapshot_index)
+            << "restart must replay the WAL suffix after the latest snapshot";
+
+        const std::string new_payload = "us4-after-restart-payload";
+        const auto new_identity =
+            write_pg0_chunk("us4after", new_payload);
+        ASSERT_TRUE(WaitUntil(
+            [&]()
+            {
+                return cluster.AllStoresHaveChunk(
+                    new_identity.chunk_id,
+                    static_cast<std::uint64_t>(new_payload.size()),
+                    ChecksumOf(new_payload).value);
+            },
+            std::chrono::milliseconds(10000)));
+    }
+
 } // namespace

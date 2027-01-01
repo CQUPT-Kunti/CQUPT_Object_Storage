@@ -531,7 +531,12 @@ namespace storedemo
             }
             checkpoint.checksum.algorithm =
                 static_cast<ChunkChecksumAlgorithm>(checksum_algorithm);
-            chunks[checkpoint.identity.chunk_id] = std::move(checkpoint);
+            if (!chunks.emplace(checkpoint.identity.chunk_id,
+                                std::move(checkpoint)).second)
+            {
+                return {raftdemo::SnapshotStatus::kCorruptedData,
+                        "snapshot has duplicate chunk record"};
+            }
         }
         if (reader.remaining() != 0)
         {

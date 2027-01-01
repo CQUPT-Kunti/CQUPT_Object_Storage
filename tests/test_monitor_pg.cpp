@@ -25,7 +25,6 @@
 #include "store/chunk/local_disk_chunk_store.h"
 #include "raft/group/group_id.h"
 #include "store/raft/pg_group_host.h"
-#include "store/raft/pg_placeholder_state_machine.h"
 #include "view/pg_directory.h"
 #include "view/pg_route_resolver.h"
 #include "view/view_client.h"
@@ -881,50 +880,6 @@ namespace
             return std::nullopt;
         }
         return result.result.route;
-    }
-
-    // ---------------- Placeholder state machine tests ----------------
-
-    TEST(PgPlaceholderStateMachineTest, AppliesInternalEntriesAndSnapshotsBoundary)
-    {
-        storedemo::PgPlaceholderStateMachine machine;
-        const std::vector<std::uint8_t> payload{1, 2, 3};
-        const auto applied = machine.Apply(5, 2, payload);
-        EXPECT_TRUE(applied.Ok);
-        machine.OnInternalEntryApplied(7, 3);
-
-        const auto boundary = machine.GetAppliedBoundary();
-        ASSERT_TRUE(boundary.has_value());
-        EXPECT_EQ(boundary->index, 7U);
-        EXPECT_EQ(boundary->term, 3U);
-        EXPECT_EQ(machine.ApplyCount(), 1U);
-
-        const auto file =
-            std::filesystem::path(MakeTempDir("placeholder_snapshot")) /
-            "data.bin";
-        const auto saved = machine.SaveSnapshot(file.string());
-        ASSERT_TRUE(saved.Ok()) << saved.message;
-
-        std::ifstream in(file, std::ios::binary);
-        char magic[5]{};
-        in.read(magic, 5);
-        EXPECT_EQ(std::string(magic, 5), "PGPH1");
-
-        storedemo::PgPlaceholderStateMachine restored;
-        const auto loaded = restored.LoadSnapshot(file.string());
-        ASSERT_TRUE(loaded.Ok()) << loaded.message;
-        const auto restored_boundary = restored.GetAppliedBoundary();
-        ASSERT_TRUE(restored_boundary.has_value());
-        EXPECT_EQ(restored_boundary->index, 7U);
-        EXPECT_EQ(restored_boundary->term, 3U);
-        EXPECT_EQ(restored.ApplyCount(), 1U);
-
-        std::ofstream corrupt(file, std::ios::binary | std::ios::trunc);
-        corrupt << "BAD!!";
-        corrupt.close();
-        storedemo::PgPlaceholderStateMachine invalid;
-        EXPECT_EQ(invalid.LoadSnapshot(file.string()).status,
-                  raftdemo::SnapshotStatus::kCorruptedData);
     }
 
     // ---------------- Store group integration tests ----------------
