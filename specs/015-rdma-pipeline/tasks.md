@@ -16,10 +16,10 @@
 
 **Purpose**: 固定基线、修订范围声明、接线文档指针
 
-- [ ] T001 记录基线：确认 `git status` 干净、当前 `CQUPT_RDMA=OFF` 构建与 `rdma_transport_contract` 通过；记录 T005 未实现与无 RDMA 设备事实（不改代码）
-- [ ] T002 修订 `modules/rdma/AGENTS.md`：按 plan D13 授权单连接 owner 逻辑流水线（五队列/inflight 索引/阶段循环/超时检查/`rdma_pipeline.*`），保留跨连接共享 CQ、全局 request manager、task scheduler、timeout wheel 线程、自动重连、operation registry、WR-id bit packing、SPDK/FastBlock poller 的禁止条款
+- [X] T001 记录基线：确认 `git status` 干净、当前 `CQUPT_RDMA=OFF` 构建与 `rdma_transport_contract` 通过；记录 T005 未实现与无 RDMA 设备事实（不改代码）
+- [X] T002 修订 `modules/rdma/AGENTS.md`：按 plan D13 授权单连接 owner 逻辑流水线（五队列/inflight 索引/阶段循环/超时检查/`rdma_pipeline.*`），保留跨连接共享 CQ、全局 request manager、task scheduler、timeout wheel 线程、自动重连、operation registry、WR-id bit packing、SPDK/FastBlock poller 的禁止条款
 - [X] T003 [P] 更新 `AGENTS.md` 的 `<!-- SPECKIT START/END -->` 指向 `specs/015-rdma-pipeline/plan.md`；确认 `.specify/feature.json` 指向 `specs/015-rdma-pipeline`（规划阶段已写入）
-- [ ] T004 [P] 更新 `modules/rdma/module-notes.md`：补充流水线拓扑、五队列/索引表、锁表、状态机、RECV buffer 生命周期、配置默认值章节（结构先落，实现后补证据）
+- [X] T004 [P] 更新 `modules/rdma/module-notes.md`：补充流水线拓扑、五队列/索引表、锁表、状态机、RECV buffer 生命周期、配置默认值章节（结构先落，实现后补证据）
 
 **Checkpoint**: 文档与范围授权清晰，可开始代码阶段
 

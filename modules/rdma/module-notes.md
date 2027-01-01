@@ -21,9 +21,13 @@ modules/rdma/
 ├── rdma_server.h/.cpp
 ├── rdma_transport.h/.cpp
 ├── rdma_transport_linux.cpp
+├── rdma_transport_backend.h      # 015 规划：平台后端接口（实现阶段新增）
+├── rdma_pipeline.h/.cpp          # 015 规划：平台无关流水线核心（实现阶段新增）
 ├── rdma_memory_region.h/.cpp
 └── rdma_slot_pool.h/.cpp
 ```
+
+> 标注"015 规划"的文件属于 `specs/015-rdma-pipeline` 的实现范围，当前尚未创建；在对应任务落地前不要引用它们。
 
 ## 核心类及职责
 
@@ -160,13 +164,84 @@ durable ACK
 - Preferred RDMA 仅在 `not_started` / `rejected_before_transfer` 回退 gRPC；`remote_state_uncertain`、`failed`、`durable_success` 直接返回，禁止盲目回退。
 - 读路径不启用 RDMA，始终走 gRPC fallback。
 
+## 015 流水线设计（规划先落结构，实现阶段补证据）
+
+> 本节对应 `specs/015-rdma-pipeline/`（`spec.md`、`plan.md`、`contracts/pipeline-and-locks.md`、`contracts/retry-and-dedup.md`）。当前代码仍为 011 状态（T005 占位），以下属实现目标；相关文件与字段在实现前不存在。
+
+### 拓扑与线程
+
+- 每连接一个 owner 线程；1 Client–StorageNode = 1 `RdmaConnection` = 1 RC QP = 1 owner。服务端每个 accepted connection 一个 owner；不跨连接共享 CQ。
+- owner 独占状态（连接状态、`sq_available`/`rq_available`/`read_outstanding`、`inflight_wr`/`inflight_rpc`、`pending_wr_q`、QP/CQ/PD/MR 调用）不加锁；跨线程只经有界队列 mutex + 唤醒。
+
+### 五类逻辑队列与索引表
+
+| 队列 | 生产者 → 消费者 | 默认容量 | 满时 |
+|---|---|---|---|
+| `submit_q` | 调用线程 → owner | 256 | 入口拒绝（controller 失败、`done` 一次） |
+| `pending_wr_q` | owner → owner | 受请求上限约束 | —（等 SQ/READ credit） |
+| `ready_q` | owner → 业务执行器 | 64 | owner 停止本轮生产 |
+| `done_q` | 业务 → owner | 64 | 入 `ready_q` 前预留容量，不丢结果 |
+| `completion_q` | owner → 回调阶段/执行器 | 256 | 保留在 `inflight_rpc` 下轮转出 |
+
+- 索引表：`inflight_wr`（`wr_id`/`WrContext*`）、`inflight_rpc`（`(epoch, request_id)` → `RequestContext`）；均非 FIFO，owner 私有。
+- 完成键环：每连接 `completed_keys`（默认 4096，FIFO 覆盖）用于迟到响应/重复请求过滤。
+
+### owner 主循环（带每阶段预算）
+
+```text
+poll_cq_and_dispatch → drain_done_queue → drain_submit_queue → replenish_recv_buffers
+→ flush_pending_wr → check_timeouts_and_connections → drain_completion_queue
+```
+
+- 空闲等待 `WaitForWork(timeout)`（completion channel fd + 唤醒 fd 的 poll）；阻塞前 arm/recheck 防丢唤醒。
+- `done->Run()`/controller 更新不在 `ibv_poll_cq` 栈内执行。
+
+### 状态机
+
+- 客户端：`SUBMITTED → WAIT_SEND → WAIT_RESPONSE → COMPLETED`；任意 → `FAILED → DRAINING → (释放)`。
+- 服务端：`WAIT_RESOURCE → WAIT_READ → READY` 或 `WAIT_RESOURCE → READY`；`READY → PROCESSING → RESPONSE_READY → WAIT_WRITE → WAIT_SEND → FINISHED`（无 WRITE 时 `RESPONSE_READY → WAIT_SEND`）；任意活动 → `FAILED → DRAINING`。
+- 逻辑终态（`result_emitted`/`replied` 仲裁，`done`/响应至多一次）与物理退休（WR 全退休、引用归零）分离。
+
+### 锁规则（详见 plan D4）
+
+1. 队列 mutex 是叶子锁：持锁不调用平台 I/O、业务、`done->Run()`、`SetFailed()`。
+2. `pending_mutex_` 与队列锁、`RdmaServer::mutex_` 与队列锁不嵌套。
+3. 回调无锁执行；`Close()` 在 owner 回调内重入时不 `join` 自身。
+4. 跨线程发布用队列 mutex 或 release/acquire 原子标志。
+
+### RECV buffer 生命周期
+
+- 每连接固定 8 × 64 KiB（默认，可配置）已注册接收区，建连前预投递；低于低水位（4）时在 `replenish_recv_buffers` 补足。
+- 控制帧默认复制后重投递同一 buffer；业务直接引用时移交所有权并从空余池补新 buffer；超长帧明确失败，不截断解析。
+- 停止时确认无在途 RECV WR 后才 deregister/free。
+
+### 重传/去重/资源退休要点
+
+- 三层恢复：RC 丢包由 RNIC；本地 post 失败只补 `bad_wr` 之后的后缀并按实际接受数记 credit；RPC/业务不自动重放。
+- `ENOMEM`/`EAGAIN` 续投；`too_large`/预分配失败立即失败；`bad_wr` 无法定位或连接级 WC 进入 drain。
+- 重复请求/迟到响应/旧 epoch 事件按 `(epoch, request_id)` 与 `completed_keys` 过滤；查重先于任何状态修改。
+- MR/缓冲区按 `local_wr_refs`/`remote_lease_refs`/`worker_refs` 三类引用归零才释放；不用固定 quarantine 时间当安全保证；READ 就绪只认 CQE 计数（不用固定 tag）。
+
+### 默认参数（可调，非协议）
+
+| 参数 | 默认 |
+|---|---|
+| RECV 预投递数 / 单块大小 / 低水位 | 8 / 64 KiB / 4 |
+| RPC 超时 | 5000 ms |
+| `submit_q` / `ready_q` / `done_q` / `completion_q` | 256 / 64 / 64 / 256 |
+| 完成键环容量 | 4096 |
+| CQ poll / post 批量 | 32 / 16 |
+| 连续 post 失败阈值 | 8 |
+
 ## 构建、配置与当前实现状态
 
 - 构建开关：`-DCQUPT_RDMA=ON/OFF`（默认 `OFF`）。`OFF` 使用显式 unavailable backend，不依赖 RDMA 库；`ON` 直接链接 `ibverbs`/`rdmacm`，缺库时配置/编译/链接显式失败，不静默降级。
 - 相关目标：`rdma_proto`、`rdma_core`、`rdma_transport_contract_test`；`storage_node_app` 与 `storage_client` 链接 `rdma_core`，Raft core 不引入 RDMA 依赖。
 - 客户端配置键（`storage_client` 的 `store` 段）：`rdma_preferred`（bool，默认 false）与 `rdma_port_offset`（uint16，范围 0..65535，越界拒绝）。
 - endpoint 规则（临时 MVP）：RDMA endpoint = 现有 gRPC data endpoint 的 host + 配置端口偏移；支持 `host:port`、IPv4、方括号 IPv6；无法解析的目标地址或端口越界时跳过 RDMA 直接回退 gRPC，不修改 View/Metadata/Raft 契约，也不做动态发现。
-- 当前实现状态（2027-01-01）：Stage 0/2/3/4/5 已完成并通过契约测试；`modules/rdma/rdma_transport_linux.cpp`（T005：真实 `librdmacm`/`libibverbs` 连接、CQ 线程与 SEND/RECV 生命周期）仍为占位，默认 `CQUPT_RDMA=OFF` 构建下 `storage_client` 在 `rdma_preferred=true` 时以空 preferred 传输按 `not_started` 显式回退 gRPC；真实硬件 smoke 与 `CQUPT_RDMA=ON` 运行待 T005 后补。
+- 当前实现状态（2026-11 起基线；2027-01-02 复核）：011 的 Stage 0/2/3/4/5 已完成并通过契约测试；`modules/rdma/rdma_transport_linux.cpp`（T005：真实 `librdmacm`/`libibverbs` 连接、CQ 线程与 SEND/RECV 生命周期）仍为占位，默认 `CQUPT_RDMA=OFF` 构建下 `storage_client` 在 `rdma_preferred=true` 时以空 preferred 传输按 `not_started` 显式回退 gRPC；真实硬件 smoke 与 `CQUPT_RDMA=ON` 运行待 T005 后补。
+- 015 流水线进度：Phase 1（文档与边界）已按 `specs/015-rdma-pipeline/tasks.md` 完成（基线记录、`AGENTS.md` 范围授权、本节流水线结构）；`rdma_pipeline.h/.cpp`、`rdma_transport_backend.h` 尚未创建，下一阶段为 Phase 2 接口骨架。
+- 基线证据（2027-01-02，`CQUPT_RDMA=OFF`，无 RDMA 设备）：`rdma_transport_contract_test` 163 项，139 PASS / 24 SKIP（硬件门控与待 T005/T012/T013 用例）/ 0 FAIL，日志 `tmp/test-logs/rdma-015-phase1-baseline.log`。
 
 ## 与其他模块的边界
 
