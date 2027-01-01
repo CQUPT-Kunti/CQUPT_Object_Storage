@@ -21,13 +21,13 @@ modules/rdma/
 ├── rdma_server.h/.cpp
 ├── rdma_transport.h/.cpp
 ├── rdma_transport_linux.cpp
-├── rdma_transport_backend.h      # 015 规划：平台后端接口（实现阶段新增）
-├── rdma_pipeline.h/.cpp          # 015 规划：平台无关流水线核心（实现阶段新增）
+├── rdma_transport_backend.h      # 015：平台后端接口
+├── rdma_pipeline.h/.cpp          # 015：平台无关流水线核心（接口骨架）
 ├── rdma_memory_region.h/.cpp
 └── rdma_slot_pool.h/.cpp
 ```
 
-> 标注"015 规划"的文件属于 `specs/015-rdma-pipeline` 的实现范围，当前尚未创建；在对应任务落地前不要引用它们。
+> 标注"015"的文件属于 `specs/015-rdma-pipeline` 的实现范围：Phase 2 已落地 `rdma_transport_backend.h` 与 `rdma_pipeline.h/.cpp` 接口骨架，owner 主循环与平台实现随后续阶段补齐。
 
 ## 核心类及职责
 
@@ -240,7 +240,7 @@ poll_cq_and_dispatch → drain_done_queue → drain_submit_queue → replenish_r
 - 客户端配置键（`storage_client` 的 `store` 段）：`rdma_preferred`（bool，默认 false）与 `rdma_port_offset`（uint16，范围 0..65535，越界拒绝）。
 - endpoint 规则（临时 MVP）：RDMA endpoint = 现有 gRPC data endpoint 的 host + 配置端口偏移；支持 `host:port`、IPv4、方括号 IPv6；无法解析的目标地址或端口越界时跳过 RDMA 直接回退 gRPC，不修改 View/Metadata/Raft 契约，也不做动态发现。
 - 当前实现状态（2026-11 起基线；2027-01-02 复核）：011 的 Stage 0/2/3/4/5 已完成并通过契约测试；`modules/rdma/rdma_transport_linux.cpp`（T005：真实 `librdmacm`/`libibverbs` 连接、CQ 线程与 SEND/RECV 生命周期）仍为占位，默认 `CQUPT_RDMA=OFF` 构建下 `storage_client` 在 `rdma_preferred=true` 时以空 preferred 传输按 `not_started` 显式回退 gRPC；真实硬件 smoke 与 `CQUPT_RDMA=ON` 运行待 T005 后补。
-- 015 流水线进度：Phase 1（文档与边界）已按 `specs/015-rdma-pipeline/tasks.md` 完成（基线记录、`AGENTS.md` 范围授权、本节流水线结构）；`rdma_pipeline.h/.cpp`、`rdma_transport_backend.h` 尚未创建，下一阶段为 Phase 2 接口骨架。
+- 015 流水线进度：Phase 1（文档与边界）与 Phase 2（接口与骨架：`rdma_transport_backend.h`、`rdma_pipeline.h/.cpp`、`rdma_pipeline_transport_test` fake 后端夹具）已按 `specs/015-rdma-pipeline/tasks.md` 完成；owner 主循环与真实 Linux 后端仍待后续阶段实现。
 - 基线证据（2027-01-02，`CQUPT_RDMA=OFF`，无 RDMA 设备）：`rdma_transport_contract_test` 163 项，139 PASS / 24 SKIP（硬件门控与待 T005/T012/T013 用例）/ 0 FAIL，日志 `tmp/test-logs/rdma-015-phase1-baseline.log`。
 
 ## 与其他模块的边界

@@ -27,10 +27,10 @@
 
 ## Phase 2: Foundational（接口与骨架）
 
-- [ ] T005 新增 `rdma/rdma_transport_backend.h`：声明平台后端接口（`Connect/Listen/Accept`、`PostSend/PostRecv/PostRead/PostWrite` 带前缀结果、`PollCq`、`NotifyCq/WaitForWork/Notify`、`RegisterRegion/DeregisterRegion`、`BoundAddress`、`Teardown`）与 `Completion` 结构（不带 `WrContext` 语义，仅 `wr_id/status/opcode/byte_len`）
-- [ ] T006 [P] 新增 `rdma/rdma_pipeline.h`：Owner、五队列接口、`RequestContext`/`WrContext` 前置声明、状态枚举、`CreditState`、owner 主循环签名骨架（`.cpp` 后续填实现）
-- [ ] T007 在根 `CMakeLists.txt` 的 `rdma_core` ON/OFF 两个源列表加入 `modules/rdma/rdma_pipeline.cpp`（不改其他 target）
-- [ ] T008 [P] 在 `tests/rdma_pipeline_transport_test.cpp` 建立 fake 后端夹具与测试注册（`tests/CMakeLists.txt` 新增 target，label 与其他 RDMA 测试一致）
+- [X] T005 新增 `rdma/rdma_transport_backend.h`：声明平台后端接口（`Connect/Listen/Accept`、`PostSend/PostRecv/PostRead/PostWrite` 带前缀结果、`PollCq`、`NotifyCq/WaitForWork/Notify`、`RegisterRegion/DeregisterRegion`、`BoundAddress`、`Teardown`）与 `Completion` 结构（不带 `WrContext` 语义，仅 `wr_id/status/opcode/byte_len`）
+- [X] T006 [P] 新增 `rdma/rdma_pipeline.h`：Owner、五队列接口、`RequestContext`/`WrContext` 前置声明、状态枚举、`CreditState`、owner 主循环签名骨架（`.cpp` 后续填实现）
+- [X] T007 在根 `CMakeLists.txt` 的 `rdma_core` ON/OFF 两个源列表加入 `modules/rdma/rdma_pipeline.cpp`（不改其他 target）
+- [X] T008 [P] 在 `tests/rdma_pipeline_transport_test.cpp` 建立 fake 后端夹具与测试注册（`tests/CMakeLists.txt` 新增 target，label 与其他 RDMA 测试一致）
 
 **Checkpoint**: 头文件与构建接线就绪，可并行开发后端与流水线核心
 

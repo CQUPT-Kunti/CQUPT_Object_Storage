@@ -1082,6 +1082,37 @@ else()
 endif()
 
 # =========================
+# 015 RDMA pipeline:
+# platform-neutral pipeline tests driven by deterministic fake backend
+# =========================
+if (TARGET rdma_core AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/rdma_pipeline_transport_test.cpp")
+  add_executable(rdma_pipeline_transport_test
+    rdma_pipeline_transport_test.cpp
+  )
+
+  target_link_libraries(rdma_pipeline_transport_test
+    PRIVATE
+      rdma_core
+      cqupt_test_modules
+      GTest::gtest_main
+  )
+
+  target_include_directories(rdma_pipeline_transport_test
+    PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}
+  )
+
+  add_test(NAME rdma_pipeline_transport
+    COMMAND rdma_pipeline_transport_test
+  )
+  set_tests_properties(rdma_pipeline_transport PROPERTIES
+    LABELS "rdma-fast-path;platform-neutral;platform-neutral-fallback"
+  )
+else()
+  message(STATUS "Skip rdma_pipeline_transport_test: rdma_core target or rdma_pipeline_transport_test.cpp not found")
+endif()
+
+# =========================
 # Pure Core standalone test:
 # 仅链接 raft_core，不链接 metadata_app / 业务 proto，验证通用状态机接入与缺状态机拒绝。
 # =========================
