@@ -14,6 +14,107 @@ namespace rdma
             }
         }
 
+        bool IsValidSlotState(const SlotState state)
+        {
+            switch (state)
+            {
+            case SlotState::kFree:
+            case SlotState::kWriting:
+            case SlotState::kReady:
+            case SlotState::kFlushing:
+                return true;
+            }
+            return false;
+        }
+
+        bool ValidateRemotePool(const RemoteSlotPool& pool, std::string* error)
+        {
+            if (pool.storage_node_id.empty())
+            {
+                SetError(error, "slot pool requires a storage node id");
+                return false;
+            }
+            if (pool.connection_generation == 0 || pool.pool_generation == 0)
+            {
+                SetError(error, "slot pool requires non-zero connection and pool generations");
+                return false;
+            }
+            if (pool.slots.empty())
+            {
+                SetError(error, "slot pool requires at least one slot");
+                return false;
+            }
+            if (pool.slots.size() > kMaxRemoteSlotMapSlotsPerPool)
+            {
+                SetError(error, "slot pool exceeds the bounded slot count");
+                return false;
+            }
+
+            std::unordered_map<std::uint32_t, bool> slot_ids;
+            slot_ids.reserve(pool.slots.size());
+            for (const RemoteSlot& slot : pool.slots)
+            {
+                if (slot.generation != pool.pool_generation)
+                {
+                    SetError(error, "slot generation does not match the pool generation");
+                    return false;
+                }
+                if (slot.capacity == 0)
+                {
+                    SetError(error, "slot capacity must be non-zero");
+                    return false;
+                }
+                if (!IsValidSlotState(slot.state))
+                {
+                    SetError(error, "slot state is invalid");
+                    return false;
+                }
+                if (!slot_ids.emplace(slot.slot_id, true).second)
+                {
+                    SetError(error, "slot pool contains duplicate slot ids");
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // 同一 connection/pool generation 内，描述符（地址/rkey/容量/槽位集合）不允许变化。
+        bool SameSlotDescriptors(const RemoteSlotPool& left,
+                                 const RemoteSlotPool& right)
+        {
+            if (left.storage_node_id != right.storage_node_id ||
+                left.client_id != right.client_id ||
+                left.slots.size() != right.slots.size())
+            {
+                return false;
+            }
+            for (const RemoteSlot& left_slot : left.slots)
+            {
+                bool matched = false;
+                for (const RemoteSlot& right_slot : right.slots)
+                {
+                    if (left_slot.slot_id != right_slot.slot_id)
+                    {
+                        continue;
+                    }
+                    if (left_slot.remote_addr != right_slot.remote_addr ||
+                        left_slot.rkey != right_slot.rkey ||
+                        left_slot.capacity != right_slot.capacity ||
+                        left_slot.generation != right_slot.generation)
+                    {
+                        return false;
+                    }
+                    matched = true;
+                    break;
+                }
+                if (!matched)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         bool CheckRemoteSlot(RemoteSlotPool& pool,
                              std::uint32_t slot_id,
                              std::uint64_t slot_generation,
@@ -72,6 +173,12 @@ namespace rdma
         if (options.slot_count == 0)
         {
             SetError(error, "slot pool requires a non-zero slot count");
+            return nullptr;
+        }
+
+        if (options.slot_count > kMaxRemoteSlotMapSlotsPerPool)
+        {
+            SetError(error, "slot pool exceeds the bounded slot count");
             return nullptr;
         }
 
@@ -149,6 +256,12 @@ namespace rdma
     {
         std::lock_guard<std::mutex> lock(mutex_);
         return options_.storage_node_id;
+    }
+
+    std::string ClientSlotPool::client_id() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return options_.client_id;
     }
 
     bool ClientSlotPool::valid() const
@@ -327,31 +440,106 @@ namespace rdma
         valid_ = false;
     }
 
+    RemoteSlotMap::RemoteSlotMap(std::string client_id)
+        : client_id_(std::move(client_id))
+    {
+    }
+
+    void RemoteSlotMap::SetPoolFetcher(PoolFetcher fetcher)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        fetcher_ = std::move(fetcher);
+    }
+
+    bool RemoteSlotMap::EnsurePool(const std::string& storage_node_id,
+                                   std::string* error)
+    {
+        PoolFetcher fetcher;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (pools_.find(storage_node_id) != pools_.end())
+            {
+                return true;
+            }
+            fetcher = fetcher_;
+        }
+
+        if (!fetcher)
+        {
+            SetError(error, "no slot pool stored for the storage node");
+            return false;
+        }
+
+        std::string fetch_error;
+        std::optional<RemoteSlotPool> refreshed = fetcher(storage_node_id, &fetch_error);
+        if (!refreshed.has_value())
+        {
+            SetError(error, fetch_error.empty() ? "failed to refresh the slot pool" : fetch_error);
+            return false;
+        }
+        return StorePool(std::move(*refreshed), error);
+    }
+
     bool RemoteSlotMap::StorePool(RemoteSlotPool pool, std::string* error)
     {
-        if (pool.storage_node_id.empty())
+        if (!ValidateRemotePool(pool, error))
         {
-            SetError(error, "slot pool requires a storage node id");
             return false;
         }
-
-        if (pool.connection_generation == 0 || pool.pool_generation == 0)
+        if (!client_id_.empty() && pool.client_id != client_id_)
         {
-            SetError(error, "slot pool requires non-zero connection and pool generations");
+            SetError(error, "slot pool belongs to a different client");
             return false;
-        }
-
-        for (const RemoteSlot& slot : pool.slots)
-        {
-            if (slot.generation != pool.pool_generation)
-            {
-                SetError(error, "slot generation does not match the pool generation");
-                return false;
-            }
         }
 
         const std::string storage_node_id = pool.storage_node_id;
         std::lock_guard<std::mutex> lock(mutex_);
+
+        const auto existing = pools_.find(storage_node_id);
+        if (existing != pools_.end())
+        {
+            if (!existing->second.client_id.empty() && !pool.client_id.empty() &&
+                existing->second.client_id != pool.client_id)
+            {
+                SetError(error, "slot pool belongs to a different client");
+                return false;
+            }
+
+            const bool same_connection =
+                pool.connection_generation == existing->second.connection_generation;
+            const bool stale_connection =
+                pool.connection_generation < existing->second.connection_generation;
+            const bool stale_pool =
+                same_connection &&
+                pool.pool_generation < existing->second.pool_generation;
+            if (stale_connection || stale_pool)
+            {
+                SetError(error, same_connection ? "stale slot pool generation"
+                                                : "stale connection generation");
+                return false;
+            }
+
+            if (same_connection &&
+                pool.pool_generation == existing->second.pool_generation)
+            {
+                if (!SameSlotDescriptors(pool, existing->second))
+                {
+                    // 同一世代下描述符变化：丢弃缓存，要求按新世代刷新。
+                    pools_.erase(existing);
+                    SetError(error, "slot or rkey changed within the same pool generation");
+                    return false;
+                }
+                // 同一世代重复下发：保留本地槽位状态（如 WRITING），不复用旧描述符覆盖。
+                return true;
+            }
+        }
+        else if (pools_.size() >= kMaxRemoteSlotMapNodes)
+        {
+            SetError(error, "remote slot map reached the bounded storage node limit");
+            return false;
+        }
+
+        // 新连接或新池世代：旧的缓存描述符整体失效，直接替换。
         pools_[storage_node_id] = std::move(pool);
         return true;
     }
@@ -573,6 +761,36 @@ namespace rdma
             }
         }
         return std::nullopt;
+    }
+
+    bool RemoteSlotMap::InvalidateSlot(const std::string& storage_node_id,
+                                       std::uint32_t slot_id,
+                                       std::string* error)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto entry = pools_.find(storage_node_id);
+        if (entry == pools_.end())
+        {
+            SetError(error, "no slot pool stored for the storage node");
+            return false;
+        }
+
+        auto& slots = entry->second.slots;
+        for (auto it = slots.begin(); it != slots.end(); ++it)
+        {
+            if (it->slot_id != slot_id)
+            {
+                continue;
+            }
+            slots.erase(it);
+            if (slots.empty())
+            {
+                pools_.erase(entry);
+            }
+            return true;
+        }
+        SetError(error, "unknown slot id");
+        return false;
     }
 
     void RemoteSlotMap::InvalidatePool(const std::string& storage_node_id)

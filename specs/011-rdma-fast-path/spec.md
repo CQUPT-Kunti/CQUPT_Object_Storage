@@ -13,7 +13,7 @@
 | Stage 2 — Pull Durable Write | T008–T010 | 完成 | `RdmaMemoryRegion`、`storage_rdma_service` Pull/持久化确认 |
 | Stage 3 — Push V1 | T011–T013 | 完成 | `ClientSlotPool`/`RemoteSlotMap`、Push 异步处理与 durable ACK 测试 |
 | Stage 4 — Preferred RDMA + Safe Fallback | T014–T017 | 完成 | 显式五状态 `StorageTransferAttemptState`、`StorageRdmaWriteTransport` 接口、preferred 装饰器/工厂、`DeriveRdmaEndpoint`、storage_client 配置键 `store.rdma_preferred`/`store.rdma_port_offset` 与 `rdma_core` 链接；真实 RDMA Push 传输仍待 T005（当前显式 `not_started` 回退 gRPC） |
-| Stage 5 — Client RemoteSlotMap | T018–T019 | 未开始 | 现有 Stage 3 mirror 待硬化 |
+| Stage 5 — Client RemoteSlotMap | T018–T019 | 完成 | `RemoteSlotMap` 绑定 `client_id`、节点/槽位上界、世代与描述符校验、同世代不覆盖本地状态、`SetPoolFetcher`/`EnsurePool` 刷新、`InvalidateSlot` 显式失效；Store 仍为池生命周期权威 |
 | Final Validation | T020–T021 | 未开始 | 文档与全量回归 |
 
 **当前限制**：真实 RDMA 传输路径尚未实现（T005），含硬件传输的合同测试需在 T005 完成后才能在 RDMA 设备/SIW 环境跑通；当前构建默认 `CQUPT_RDMA=OFF`。

@@ -1849,7 +1849,8 @@ namespace
                                                        std::uint64_t connection_generation,
                                                        std::uint64_t pool_generation,
                                                        const std::string& storage_node_id,
-                                                       std::string* error)
+                                                       std::string* error,
+                                                       const std::string& client_id = {})
     {
         rdma::SlotPoolOptions options;
         options.slot_count = slot_count;
@@ -1857,6 +1858,7 @@ namespace
         options.connection_generation = connection_generation;
         options.pool_generation = pool_generation;
         options.storage_node_id = storage_node_id;
+        options.client_id = client_id;
         return rdma::ClientSlotPool::Create(&provider, options, error);
     }
 
@@ -1864,10 +1866,34 @@ namespace
     {
         rdma::RemoteSlotPool remote;
         remote.storage_node_id = pool.storage_node_id();
+        remote.client_id = pool.client_id();
         remote.connection_generation = pool.connection_generation();
         remote.pool_generation = pool.pool_generation();
         remote.slots = pool.Snapshot();
         return remote;
+    }
+
+    rdma::RemoteSlotPool MakeSyntheticRemotePool(const std::string& storage_node_id,
+                                                 const std::uint64_t pool_generation,
+                                                 const std::size_t slot_count,
+                                                 const std::uint32_t rkey_base = 7)
+    {
+        rdma::RemoteSlotPool pool;
+        pool.storage_node_id = storage_node_id;
+        pool.connection_generation = 1;
+        pool.pool_generation = pool_generation;
+        for (std::size_t index = 0; index < slot_count; ++index)
+        {
+            rdma::RemoteSlot slot;
+            slot.slot_id = static_cast<std::uint32_t>(index);
+            slot.remote_addr = 4096U + index * 1024U;
+            slot.rkey = rkey_base + static_cast<std::uint32_t>(index);
+            slot.capacity = 1024;
+            slot.generation = pool_generation;
+            slot.state = rdma::SlotState::kFree;
+            pool.slots.push_back(slot);
+        }
+        return pool;
     }
 
     TEST(RdmaTransportContractTest, SlotPoolCreatesFixedSlotsWithOwnedRegions)
@@ -2179,6 +2205,233 @@ namespace
         EXPECT_FALSE(map.SelectFreeSlot("storage-node-1", 1, &error).has_value());
         EXPECT_FALSE(map.Slot("storage-node-1", 0).has_value());
         EXPECT_EQ(map.free_slot_count("storage-node-1"), 0u);
+    }
+
+    TEST(RdmaTransportContractTest, RemoteSlotMapIsClientScopedAndBounded)
+    {
+        FakeSlotMemoryProvider provider;
+        std::string error;
+
+        std::unique_ptr<rdma::ClientSlotPool> owned =
+            MakeSlotPool(provider, 2, 4096, 1, 1, "storage-node-1", &error, "client-1");
+        ASSERT_NE(owned, nullptr) << error;
+        EXPECT_EQ(owned->client_id(), "client-1");
+
+        rdma::RemoteSlotMap scoped("client-1");
+        ASSERT_TRUE(scoped.StorePool(MakeRemotePool(*owned), &error)) << error;
+        EXPECT_TRUE(scoped.HasPool("storage-node-1"));
+
+        // 另一个 Client 的池不得进入当前 Client 的镜像。
+        rdma::RemoteSlotPool foreign = MakeSyntheticRemotePool("storage-node-2", 1, 2);
+        foreign.client_id = "client-2";
+        EXPECT_FALSE(scoped.StorePool(foreign, &error));
+        EXPECT_NE(error.find("different client"), std::string::npos);
+        EXPECT_FALSE(scoped.HasPool("storage-node-2"));
+
+        // 未声明归属的池同样不被绑定 Client 的镜像接受。
+        rdma::RemoteSlotPool anonymous = MakeSyntheticRemotePool("storage-node-3", 1, 2);
+        EXPECT_FALSE(scoped.StorePool(anonymous, &error));
+        EXPECT_FALSE(scoped.HasPool("storage-node-3"));
+
+        // 未绑定 Client 的旧用法仍拒绝同节点切换归属 Client。
+        rdma::RemoteSlotMap unscoped;
+        rdma::RemoteSlotPool first = MakeSyntheticRemotePool("storage-node-4", 1, 1);
+        first.client_id = "client-1";
+        ASSERT_TRUE(unscoped.StorePool(first, &error)) << error;
+        rdma::RemoteSlotPool second = first;
+        second.client_id = "client-2";
+        EXPECT_FALSE(unscoped.StorePool(second, &error));
+        EXPECT_EQ(unscoped.GetPool("storage-node-4")->client_id, "client-1");
+
+        // 池槽位数有上限。
+        rdma::RemoteSlotMap bounded_slots;
+        rdma::RemoteSlotPool oversized = MakeSyntheticRemotePool(
+            "storage-node-5", 1, rdma::kMaxRemoteSlotMapSlotsPerPool + 1);
+        EXPECT_FALSE(bounded_slots.StorePool(std::move(oversized), &error));
+        EXPECT_NE(error.find("bounded"), std::string::npos);
+
+        rdma::SlotPoolOptions huge_options;
+        huge_options.slot_count = rdma::kMaxRemoteSlotMapSlotsPerPool + 1;
+        huge_options.slot_capacity = 4096;
+        huge_options.connection_generation = 1;
+        huge_options.pool_generation = 1;
+        huge_options.storage_node_id = "storage-node-6";
+        EXPECT_EQ(rdma::ClientSlotPool::Create(&provider, huge_options, &error), nullptr);
+        EXPECT_NE(error.find("bounded"), std::string::npos);
+
+        // 跟踪的 StorageNode 数量有上限。
+        rdma::RemoteSlotMap bounded_nodes;
+        for (std::size_t index = 0; index < rdma::kMaxRemoteSlotMapNodes; ++index)
+        {
+            ASSERT_TRUE(bounded_nodes.StorePool(
+                MakeSyntheticRemotePool("node-" + std::to_string(index), 1, 1), &error))
+                << error;
+        }
+        EXPECT_FALSE(bounded_nodes.StorePool(
+            MakeSyntheticRemotePool("node-overflow", 1, 1), &error));
+        EXPECT_NE(error.find("bounded storage node"), std::string::npos);
+        EXPECT_FALSE(bounded_nodes.HasPool("node-overflow"));
+    }
+
+    TEST(RdmaTransportContractTest,
+         RemoteSlotMapReusesSameGenerationAndRefreshesAfterInvalidation)
+    {
+        FakeSlotMemoryProvider provider;
+        std::string error;
+        std::unique_ptr<rdma::ClientSlotPool> pool =
+            MakeSlotPool(provider, 2, 4096, 1, 1, "storage-node-1", &error, "client-1");
+        ASSERT_NE(pool, nullptr) << error;
+
+        int fetch_calls = 0;
+        std::vector<rdma::RemoteSlotPool> refresh_results;
+        rdma::RemoteSlotMap map("client-1");
+        map.SetPoolFetcher(
+            [&](const std::string& storage_node_id, std::string* fetch_error)
+                -> std::optional<rdma::RemoteSlotPool>
+            {
+                ++fetch_calls;
+                if (refresh_results.empty())
+                {
+                    if (fetch_error != nullptr)
+                    {
+                        *fetch_error = "no refreshed pool available";
+                    }
+                    return std::nullopt;
+                }
+                rdma::RemoteSlotPool next = std::move(refresh_results.front());
+                refresh_results.erase(refresh_results.begin());
+                next.storage_node_id = storage_node_id;
+                return next;
+            });
+
+        ASSERT_TRUE(map.StorePool(MakeRemotePool(*pool), &error)) << error;
+
+        // 同世代重发（服务端状态全 FREE）：不得覆盖本地 WRITING 选择。
+        ASSERT_TRUE(map.SelectFreeSlot("storage-node-1", 1024, &error).has_value()) << error;
+        ASSERT_TRUE(map.StorePool(MakeRemotePool(*pool), &error)) << error;
+        EXPECT_EQ(map.Slot("storage-node-1", 0)->state, rdma::SlotState::kWriting);
+
+        // 已有有效池时，选择槽位和 EnsurePool 都不发起任何拉取/所有权 RPC。
+        ASSERT_TRUE(map.SelectFreeSlot("storage-node-1", 1024, &error).has_value()) << error;
+        ASSERT_TRUE(map.EnsurePool("storage-node-1", &error)) << error;
+        EXPECT_EQ(fetch_calls, 0);
+        EXPECT_EQ(map.free_slot_count("storage-node-1"), 0u);
+
+        // 旧世代校验失败只报告不匹配，不破坏当前缓存。
+        EXPECT_FALSE(map.ValidateGenerations("storage-node-1", 2, 1, &error));
+        EXPECT_TRUE(map.HasPool("storage-node-1"));
+        EXPECT_TRUE(map.ValidateGenerations("storage-node-1", 1, 1, &error));
+
+        // 重连（连接世代 + 池世代更新）：新池替换旧缓存，旧本地状态全部丢弃。
+        rdma::RemoteSlotPool reconnected = MakeSyntheticRemotePool("storage-node-1", 2, 2);
+        reconnected.client_id = "client-1";
+        reconnected.connection_generation = 2;
+        ASSERT_TRUE(map.StorePool(reconnected, &error)) << error;
+        EXPECT_EQ(map.GetPool("storage-node-1")->connection_generation, 2u);
+        EXPECT_EQ(map.GetPool("storage-node-1")->pool_generation, 2u);
+        EXPECT_EQ(map.free_slot_count("storage-node-1"), 2u);
+
+        // 迟到的旧世代响应不得覆盖新缓存。
+        ASSERT_FALSE(map.StorePool(MakeRemotePool(*pool), &error));
+        EXPECT_NE(error.find("stale"), std::string::npos);
+        EXPECT_EQ(map.GetPool("storage-node-1")->connection_generation, 2u);
+
+        // 同连接内池世代更新：替换缓存。
+        rdma::RemoteSlotPool next_generation = MakeSyntheticRemotePool("storage-node-1", 3, 2);
+        next_generation.client_id = "client-1";
+        next_generation.connection_generation = 2;
+        ASSERT_TRUE(map.StorePool(next_generation, &error)) << error;
+        EXPECT_EQ(map.GetPool("storage-node-1")->pool_generation, 3u);
+
+        // 同一世代内 rkey/描述符变化：拒绝并立即失效缓存。
+        rdma::RemoteSlotPool changed_rkey = MakeSyntheticRemotePool("storage-node-1", 3, 2, 99);
+        changed_rkey.client_id = "client-1";
+        changed_rkey.connection_generation = 2;
+        EXPECT_FALSE(map.StorePool(changed_rkey, &error));
+        EXPECT_NE(error.find("rkey"), std::string::npos);
+        EXPECT_FALSE(map.HasPool("storage-node-1"));
+
+        // 失效后按需刷新：无可用响应时显式失败，不留下旧描述符。
+        EXPECT_FALSE(map.EnsurePool("storage-node-1", &error));
+        EXPECT_EQ(fetch_calls, 1);
+        EXPECT_FALSE(map.HasPool("storage-node-1"));
+
+        // 刷新拿到新世代池：重建缓存，随后不再触发拉取。
+        rdma::RemoteSlotPool refreshed = MakeSyntheticRemotePool("storage-node-1", 4, 2);
+        refreshed.client_id = "client-1";
+        refreshed.connection_generation = 3;
+        refresh_results.push_back(refreshed);
+        ASSERT_TRUE(map.EnsurePool("storage-node-1", &error)) << error;
+        EXPECT_EQ(fetch_calls, 2);
+        EXPECT_EQ(map.GetPool("storage-node-1")->pool_generation, 4u);
+        ASSERT_TRUE(map.SelectFreeSlot("storage-node-1", 1024, &error).has_value()) << error;
+        EXPECT_EQ(fetch_calls, 2);
+
+        // 显式失效后再次刷新。
+        map.InvalidatePool("storage-node-1");
+        EXPECT_FALSE(map.HasPool("storage-node-1"));
+        rdma::RemoteSlotPool refreshed_again = MakeSyntheticRemotePool("storage-node-1", 5, 2);
+        refreshed_again.client_id = "client-1";
+        refreshed_again.connection_generation = 3;
+        refresh_results.push_back(refreshed_again);
+        ASSERT_TRUE(map.EnsurePool("storage-node-1", &error)) << error;
+        EXPECT_EQ(fetch_calls, 3);
+        EXPECT_EQ(map.GetPool("storage-node-1")->pool_generation, 5u);
+    }
+
+    TEST(RdmaTransportContractTest, RemoteSlotMapExplicitInvalidationDropsSlotAndUsesFetcher)
+    {
+        FakeSlotMemoryProvider provider;
+        std::string error;
+        std::unique_ptr<rdma::ClientSlotPool> pool =
+            MakeSlotPool(provider, 2, 4096, 1, 1, "storage-node-1", &error, "client-1");
+        ASSERT_NE(pool, nullptr) << error;
+
+        rdma::RemoteSlotMap map("client-1");
+        ASSERT_TRUE(map.StorePool(MakeRemotePool(*pool), &error)) << error;
+        ASSERT_TRUE(map.SelectFreeSlot("storage-node-1", 1024, &error).has_value()) << error;
+
+        // 服务端显式拒绝某个槽位：只移除该描述符，其余槽位保持可用。
+        ASSERT_TRUE(map.InvalidateSlot("storage-node-1", 0, &error)) << error;
+        EXPECT_FALSE(map.Slot("storage-node-1", 0).has_value());
+        EXPECT_EQ(map.free_slot_count("storage-node-1"), 1u);
+        EXPECT_FALSE(map.InvalidateSlot("storage-node-1", 0, &error));
+
+        // 最后一个槽位被移除后整个池失效，等待刷新。
+        ASSERT_TRUE(map.InvalidateSlot("storage-node-1", 1, &error)) << error;
+        EXPECT_FALSE(map.HasPool("storage-node-1"));
+
+        // 池失效且未注册 fetcher：显式失败，不静默成功。
+        EXPECT_FALSE(map.EnsurePool("storage-node-1", &error));
+        EXPECT_NE(error.find("no slot pool"), std::string::npos);
+
+        // fetcher 返回非当前 Client 的池：拒绝。
+        map.SetPoolFetcher(
+            [](const std::string&, std::string*)
+            {
+                rdma::RemoteSlotPool foreign = MakeSyntheticRemotePool("storage-node-1", 2, 2);
+                foreign.client_id = "client-2";
+                return std::optional<rdma::RemoteSlotPool>(foreign);
+            });
+        EXPECT_FALSE(map.EnsurePool("storage-node-1", &error));
+        EXPECT_NE(error.find("different client"), std::string::npos);
+        EXPECT_FALSE(map.HasPool("storage-node-1"));
+
+        // 显式失效后通过 fetcher 刷新到服务端新池，随后本地选择不再触发拉取。
+        int fetch_calls = 0;
+        map.SetPoolFetcher(
+            [&](const std::string& storage_node_id, std::string*)
+            {
+                ++fetch_calls;
+                rdma::RemoteSlotPool refreshed =
+                    MakeSyntheticRemotePool(storage_node_id, 2, 2);
+                refreshed.client_id = "client-1";
+                return std::optional<rdma::RemoteSlotPool>(refreshed);
+            });
+        ASSERT_TRUE(map.EnsurePool("storage-node-1", &error)) << error;
+        EXPECT_EQ(fetch_calls, 1);
+        ASSERT_TRUE(map.SelectFreeSlot("storage-node-1", 1024, &error).has_value()) << error;
+        EXPECT_EQ(fetch_calls, 1);
     }
 
 #endif

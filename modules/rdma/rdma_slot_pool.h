@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -43,6 +44,10 @@ namespace rdma
         virtual std::unique_ptr<RdmaMemoryRegion> AllocateSlotRegion(std::size_t size, std::string* error) = 0;
     };
 
+    // 客户端镜像的资源上限：节点数、单节点池槽位数。
+    inline constexpr std::size_t kMaxRemoteSlotMapNodes = 64;
+    inline constexpr std::size_t kMaxRemoteSlotMapSlotsPerPool = 1024;
+
     struct SlotPoolOptions
     {
         std::size_t slot_count = 0;
@@ -50,6 +55,7 @@ namespace rdma
         std::uint64_t connection_generation = 0;
         std::uint64_t pool_generation = 0;
         std::string storage_node_id;
+        std::string client_id;
     };
 
     // 服务端权威 SlotPool：每条 Client 连接一个，固定数量、固定容量、长期保留注册内存。
@@ -69,6 +75,7 @@ namespace rdma
         std::size_t slot_count() const;
         std::size_t slot_capacity() const;
         std::string storage_node_id() const;
+        std::string client_id() const;
         bool valid() const;
 
         std::vector<RemoteSlot> Snapshot() const;
@@ -107,20 +114,28 @@ namespace rdma
     struct RemoteSlotPool
     {
         std::string storage_node_id;
+        std::string client_id;
         std::uint64_t connection_generation = 0;
         std::uint64_t pool_generation = 0;
         std::vector<RemoteSlot> slots;
     };
 
     // 客户端镜像：只保存服务端返回的描述符，不拥有远端 MR，也不代替服务端权威判定。
+    // 每个实例绑定一个 Client，只接受分配给该 Client 且在上限内的当前池。
     class RemoteSlotMap
     {
     public:
-        RemoteSlotMap() = default;
+        using PoolFetcher = std::function<std::optional<RemoteSlotPool>(
+            const std::string& storage_node_id, std::string* error)>;
+
+        explicit RemoteSlotMap(std::string client_id = {});
         RemoteSlotMap(const RemoteSlotMap&) = delete;
         RemoteSlotMap& operator=(const RemoteSlotMap&) = delete;
         ~RemoteSlotMap() = default;
 
+        void SetPoolFetcher(PoolFetcher fetcher);
+        // 池缺失或被失效后按需刷新；已有有效池时直接返回，不发起刷新。
+        bool EnsurePool(const std::string& storage_node_id, std::string* error);
         bool StorePool(RemoteSlotPool pool, std::string* error);
         bool HasPool(const std::string& storage_node_id) const;
         std::optional<RemoteSlotPool> GetPool(const std::string& storage_node_id) const;
@@ -153,11 +168,16 @@ namespace rdma
 
         std::optional<RemoteSlot> Slot(const std::string& storage_node_id, std::uint32_t slot_id) const;
 
+        bool InvalidateSlot(const std::string& storage_node_id,
+                            std::uint32_t slot_id,
+                            std::string* error);
         void InvalidatePool(const std::string& storage_node_id);
         void InvalidateAll();
 
     private:
         mutable std::mutex mutex_;
+        std::string client_id_;
+        PoolFetcher fetcher_;
         std::unordered_map<std::string, RemoteSlotPool> pools_;
     };
 }
