@@ -19,6 +19,11 @@ namespace rdma
         inline constexpr std::size_t kDoneQueueDepth = 64;
         inline constexpr std::size_t kCompletionQueueDepth = 256;
 
+        inline constexpr std::size_t kRecvPrePosted = 8;
+        inline constexpr std::size_t kRecvBufferBytes = 64u * 1024u;
+        inline constexpr std::size_t kCqPollBudget = 32;
+        inline constexpr std::size_t kSubmitBudget = 16;
+
         enum class ConnectionState : std::uint8_t
         {
             kDisconnected,
@@ -113,6 +118,12 @@ namespace rdma
             void RequestStop();
             bool stopped() const;
             ConnectionState state() const;
+
+            // 平台事件回调：收到完整控制帧、或连接失败（均在 owner 线程调用，回调内不得阻塞）。
+            using FrameHandler = std::function<void(const void* data, std::size_t length)>;
+            using TransportFailureHandler = std::function<void(const std::string& reason)>;
+            void SetFrameHandler(FrameHandler handler);
+            void SetTransportFailureHandler(TransportFailureHandler handler);
 
             // 队列入口（跨线程安全；满或已停止返回 false，不阻塞）。
             bool PushSubmit(SubmitItem item);

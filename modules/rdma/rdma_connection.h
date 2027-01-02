@@ -4,9 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -25,6 +27,11 @@ namespace raft
 
 namespace rdma
 {
+    namespace detail
+    {
+        class ConnectionOwner;
+    }
+
     struct PendingRpc
     {
         std::uint64_t request_id = 0;
@@ -96,7 +103,12 @@ namespace rdma
         std::atomic<std::uint64_t> next_request_id_{1};
         std::atomic<bool> request_id_exhausted_{false};
         std::atomic<bool> closed_{false};
+        std::atomic<bool> connected_{false};
         mutable std::mutex pending_mutex_;
         std::unordered_map<std::uint64_t, PendingRpc> pending_rpcs_;
+
+        std::mutex lifecycle_mutex_;
+        std::shared_ptr<detail::ConnectionOwner> owner_;
+        std::thread owner_thread_;
     };
 }

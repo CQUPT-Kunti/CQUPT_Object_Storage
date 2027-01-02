@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -11,7 +12,9 @@
 #include <google/protobuf/message.h>
 
 #include "rdma.pb.h"
+#include "rdma/rdma_pipeline.h"
 #include "rdma/rdma_transport.h"
+#include "rdma/rdma_transport_backend.h"
 
 namespace rdma
 {
@@ -66,21 +69,71 @@ namespace rdma
 
     bool RdmaConnection::Connect(std::string* error)
     {
+        if (closed_.load(std::memory_order_acquire))
+        {
+            if (error != nullptr)
+            {
+                *error = "RdmaConnection is closed";
+            }
+            return false;
+        }
+
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        if (connected_.load(std::memory_order_acquire) && owner_ != nullptr)
+        {
+            if (error != nullptr)
+            {
+                error->clear();
+            }
+            return true;
+        }
+
+        std::string backend_error;
+        std::unique_ptr<detail::TransportBackend> backend = detail::CreateTransportBackend(&backend_error);
+        if (backend == nullptr)
+        {
+            if (error != nullptr)
+            {
+                *error = backend_error.empty() ? std::string("RDMA transport is unavailable") : backend_error;
+            }
+            return false;
+        }
+
+        if (!backend->Connect(host_, service_, &backend_error))
+        {
+            if (error != nullptr)
+            {
+                *error = backend_error.empty() ? std::string("RDMA transport connect failed") : backend_error;
+            }
+            backend->Teardown();
+            return false;
+        }
+
+        auto owner = std::make_shared<detail::ConnectionOwner>(std::move(backend));
+        owner->SetFrameHandler([this](const void* data, std::size_t length)
+                               { OnRpcResponse(data, length); });
+        owner->SetTransportFailureHandler([this](const std::string& reason)
+                                          { OnTransportFailure(reason); });
+
+        owner_ = owner;
+        connected_.store(true, std::memory_order_release);
+        owner_thread_ = std::thread([owner]() { owner->Run(); });
+
         if (error != nullptr)
         {
-            *error = "RDMA transport connect is not implemented yet (T005 transport interface pending)";
+            error->clear();
         }
-        return false;
+        return true;
     }
 
     bool RdmaConnection::connected() const
     {
-        return false;
+        return connected_.load(std::memory_order_acquire) && !closed_.load(std::memory_order_acquire);
     }
 
     std::size_t RdmaConnection::qp_count() const
     {
-        return 0;
+        return connected() ? 1u : 0u;
     }
 
     void RdmaConnection::CallMethod(const google::protobuf::MethodDescriptor* method,
@@ -235,27 +288,92 @@ namespace rdma
                                      RdmaWriteCompletion completion,
                                      std::string* error)
     {
-        (void)request;
-        (void)completion;
-
-        const RdmaBackendInfo info = QueryRdmaBackendInfo();
-        if (error != nullptr)
+        detail::ConnectionOwner* owner = nullptr;
         {
-            if (!info.available)
+            std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+            if (owner_ != nullptr && connected() && !closed_.load(std::memory_order_acquire))
             {
-                *error = "RDMA transport is unavailable: " + info.detail;
-            }
-            else
-            {
-                *error = "RDMA WRITE posting is not implemented yet (T005 transport interface pending)";
+                owner = owner_.get();
             }
         }
-        return false;
+
+        if (owner == nullptr)
+        {
+            if (error != nullptr)
+            {
+                const RdmaBackendInfo info = QueryRdmaBackendInfo();
+                if (!info.available)
+                {
+                    *error = "RDMA transport is unavailable: " + info.detail;
+                }
+                else
+                {
+                    *error = "RDMA connection is not established";
+                }
+            }
+            return false;
+        }
+
+        detail::SubmitItem item;
+        item.kind = detail::SubmitKind::kWrite;
+        item.write.wr_id = 0;
+        item.write.local_addr = reinterpret_cast<void*>(static_cast<std::uintptr_t>(request.local_addr));
+        item.write.lkey = request.local_lkey;
+        item.write.remote_addr = request.remote_addr;
+        item.write.remote_rkey = request.remote_rkey;
+        item.write.length = request.length;
+        item.on_write_done = std::move(completion);
+
+        if (!owner->PushSubmit(std::move(item)))
+        {
+            if (error != nullptr)
+            {
+                *error = "RDMA submit queue is full or connection is closed";
+            }
+            return false;
+        }
+
+        if (error != nullptr)
+        {
+            error->clear();
+        }
+        return true;
     }
 
     void RdmaConnection::Close()
     {
         OnTransportFailure("RdmaConnection closed before the RPC completed");
+        connected_.store(false, std::memory_order_release);
+
+        std::thread thread_to_join;
+        bool on_owner_thread = false;
+        {
+            std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+            if (owner_ != nullptr)
+            {
+                owner_->RequestStop();
+            }
+            if (owner_thread_.joinable())
+            {
+                if (owner_thread_.get_id() == std::this_thread::get_id())
+                {
+                    on_owner_thread = true;
+                }
+                else
+                {
+                    thread_to_join = std::move(owner_thread_);
+                }
+            }
+            if (!on_owner_thread)
+            {
+                owner_.reset();
+            }
+        }
+
+        if (thread_to_join.joinable())
+        {
+            thread_to_join.join();
+        }
     }
 
     void RdmaConnection::OnTransportFailure(const std::string& reason)
@@ -331,21 +449,49 @@ namespace rdma
 
     bool RdmaConnection::SubmitFramedRequest(std::string framed_request, std::string* error)
     {
-        (void)framed_request;
-
-        const RdmaBackendInfo info = QueryRdmaBackendInfo();
-        if (error != nullptr)
+        detail::ConnectionOwner* owner = nullptr;
         {
-            if (!info.available)
+            std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+            if (owner_ != nullptr && connected() && !closed_.load(std::memory_order_acquire))
             {
-                *error = "RDMA transport is unavailable: " + info.detail;
-            }
-            else
-            {
-                *error = "RDMA control transport send is not implemented yet (T005 transport interface pending)";
+                owner = owner_.get();
             }
         }
-        return false;
+
+        if (owner == nullptr)
+        {
+            const RdmaBackendInfo info = QueryRdmaBackendInfo();
+            if (error != nullptr)
+            {
+                if (!info.available)
+                {
+                    *error = "RDMA transport is unavailable: " + info.detail;
+                }
+                else
+                {
+                    *error = "RDMA connection is not established";
+                }
+            }
+            return false;
+        }
+
+        detail::SubmitItem item;
+        item.kind = detail::SubmitKind::kFrame;
+        item.frame = std::move(framed_request);
+        if (!owner->PushSubmit(std::move(item)))
+        {
+            if (error != nullptr)
+            {
+                *error = "RDMA submit queue is full or connection is closed";
+            }
+            return false;
+        }
+
+        if (error != nullptr)
+        {
+            error->clear();
+        }
+        return true;
     }
 
     bool RdmaConnection::RegisterPendingRpc(PendingRpc pending)

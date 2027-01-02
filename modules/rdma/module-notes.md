@@ -166,7 +166,7 @@ durable ACK
 
 ## 015 流水线设计（规划先落结构，实现阶段补证据）
 
-> 本节对应 `specs/015-rdma-pipeline/`（`spec.md`、`plan.md`、`contracts/pipeline-and-locks.md`、`contracts/retry-and-dedup.md`）。当前代码仍为 011 状态（T005 占位），以下属实现目标；相关文件与字段在实现前不存在。
+> 本节对应 `specs/015-rdma-pipeline/`（`spec.md`、`plan.md`、`contracts/pipeline-and-locks.md`、`contracts/retry-and-dedup.md`）。Phase 2/3 已落地接口骨架与真实 Linux 后端首版；完整六阶段主循环、五队列状态机与重传/去重仍属后续实现目标。
 
 ### 拓扑与线程
 
@@ -239,8 +239,9 @@ poll_cq_and_dispatch → drain_done_queue → drain_submit_queue → replenish_r
 - 相关目标：`rdma_proto`、`rdma_core`、`rdma_transport_contract_test`；`storage_node_app` 与 `storage_client` 链接 `rdma_core`，Raft core 不引入 RDMA 依赖。
 - 客户端配置键（`storage_client` 的 `store` 段）：`rdma_preferred`（bool，默认 false）与 `rdma_port_offset`（uint16，范围 0..65535，越界拒绝）。
 - endpoint 规则（临时 MVP）：RDMA endpoint = 现有 gRPC data endpoint 的 host + 配置端口偏移；支持 `host:port`、IPv4、方括号 IPv6；无法解析的目标地址或端口越界时跳过 RDMA 直接回退 gRPC，不修改 View/Metadata/Raft 契约，也不做动态发现。
-- 当前实现状态（2026-11 起基线；2027-01-02 复核）：011 的 Stage 0/2/3/4/5 已完成并通过契约测试；`modules/rdma/rdma_transport_linux.cpp`（T005：真实 `librdmacm`/`libibverbs` 连接、CQ 线程与 SEND/RECV 生命周期）仍为占位，默认 `CQUPT_RDMA=OFF` 构建下 `storage_client` 在 `rdma_preferred=true` 时以空 preferred 传输按 `not_started` 显式回退 gRPC；真实硬件 smoke 与 `CQUPT_RDMA=ON` 运行待 T005 后补。
-- 015 流水线进度：Phase 1（文档与边界）与 Phase 2（接口与骨架：`rdma_transport_backend.h`、`rdma_pipeline.h/.cpp`、`rdma_pipeline_transport_test` fake 后端夹具）已按 `specs/015-rdma-pipeline/tasks.md` 完成；owner 主循环与真实 Linux 后端仍待后续阶段实现。
+- 当前实现状态（2027-01-02 复核）：011 的 Stage 0/2/3/4/5 已完成并通过契约测试；015 Phase 3 已落地真实 `librdmacm`/`libibverbs` 后端（客户端/服务端 CM、PD/CQ/comp channel/RC QP/MR、SEND/RECV/READ/WRITE 批量 post 与 `bad_wr` 前缀结果、comp channel + eventfd 的 `poll` 多路复用、`RdmaConnection` 与每连接 `ConnectionOwner` 线程、`RdmaServer` listener + 每 accepted connection owner）。无 RDMA 设备环境下 10 个硬件门控用例仍为"待环境验证"；`CQUPT_RDMA=OFF` 保持显式 unavailable 与 gRPC 回退。
+- 015 流水线进度：Phase 1（文档与边界）、Phase 2（接口与骨架）、Phase 3（US1 真实 Linux 后端，T009–T017）已按 `specs/015-rdma-pipeline/tasks.md` 完成；owner 主循环目前为首版最小路径（poll CQ → dispatch → drain submit → replenish RECV），六阶段完整主循环、五队列状态机与超时/重传仍在后续 Phase 4–6。
+- 验证证据（2027-01-02，无 RDMA 设备）：`CQUPT_RDMA=OFF` 下 `rdma_pipeline_transport_test` 7/7 PASS（`tmp/test-logs/rdma-015-phase3-pipeline.log`）、`rdma_transport_contract_test` 139 PASS / 24 SKIP / 0 FAIL（`tmp/test-logs/rdma-015-phase3-contract.log`）；`CQUPT_RDMA=ON` 构建（独立目录 `/media/yangjilei/Elements/yjl/CQUPT_Raft-on`）通过，`rdma_pipeline_transport_test` 7/7 PASS（`tmp/test-logs/rdma-015-phase3-on-pipeline.log`）、`rdma_transport_contract_test` 138 PASS / 28 SKIP（含 10 个硬件门控）/ 0 FAIL（`tmp/test-logs/rdma-015-phase3-on-contract.log`）。
 - 基线证据（2027-01-02，`CQUPT_RDMA=OFF`，无 RDMA 设备）：`rdma_transport_contract_test` 163 项，139 PASS / 24 SKIP（硬件门控与待 T005/T012/T013 用例）/ 0 FAIL，日志 `tmp/test-logs/rdma-015-phase1-baseline.log`。
 
 ## 与其他模块的边界

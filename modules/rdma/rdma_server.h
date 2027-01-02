@@ -7,11 +7,19 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <google/protobuf/service.h>
 
 namespace rdma
 {
+    namespace detail
+    {
+        class ConnectionOwner;
+        class TransportBackend;
+    }
+
     class RdmaServer
     {
     public:
@@ -31,11 +39,15 @@ namespace rdma
 
     private:
         struct ServerRpcContext;
+        struct ServerConnection;
         class ServiceCompletionClosure;
 
+        void AcceptLoop();
+        void HandleRpcRequest(const void* data, std::size_t length, ServerConnection* connection);
         void CompleteRequest(std::shared_ptr<ServerRpcContext> context);
         void FinishRequest();
-        void SendFailureResponse(std::uint64_t request_id, const std::string& reason);
+        void SendFailureResponse(ServerConnection* connection, std::uint64_t request_id, const std::string& reason);
+        bool SubmitConnectionResponse(ServerConnection* connection, std::string framed_response, std::string* error);
 
         google::protobuf::Service* service_ = nullptr;
         mutable std::mutex mutex_;
@@ -44,5 +56,11 @@ namespace rdma
         std::atomic<bool> transport_failed_{false};
         std::size_t in_flight_ = 0;
         std::string bound_address_;
+
+        std::mutex lifecycle_mutex_;
+        std::mutex connections_mutex_;
+        std::vector<std::shared_ptr<ServerConnection>> connections_;
+        std::unique_ptr<detail::TransportBackend> listener_;
+        std::thread accept_thread_;
     };
 }

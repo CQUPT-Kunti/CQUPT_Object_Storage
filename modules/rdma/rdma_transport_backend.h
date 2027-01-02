@@ -106,6 +106,11 @@ namespace rdma
             virtual bool WaitForWork(std::int32_t timeout_ms) = 0;
             virtual void Notify() = 0;
 
+            // 请求停止阻塞中的 Accept/WaitForWork（不销毁资源；清理由 Teardown 完成）。
+            virtual void RequestStop() = 0;
+            virtual bool Failed() const = 0;
+            virtual std::string FailureReason() const = 0;
+
             virtual bool RegisterRegion(void* addr,
                                         std::size_t length,
                                         RegionAccess access,

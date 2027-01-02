@@ -44,18 +44,18 @@
 
 ### Tests for User Story 1
 
-- [ ] T009 [P] [US1] 复核 `tests/rdma_transport_contract_test.cpp` 既有 10 个硬件门控用例与 `HasRdmaDevice()` 逻辑，确认无需修改即可在真实后端起效（不改断言）
-- [ ] T010 [P] [US1] 在 `tests/rdma_pipeline_transport_test.cpp` 添加可用 fake 验证的"连接生命周期不变量"用例骨架（`bound_address` 解析、重复 Close、关闭后调用失败）
+- [X] T009 [P] [US1] 复核 `tests/rdma_transport_contract_test.cpp` 既有 10 个硬件门控用例与 `HasRdmaDevice()` 逻辑，确认无需修改即可在真实后端起效（不改断言）
+- [X] T010 [P] [US1] 在 `tests/rdma_pipeline_transport_test.cpp` 添加可用 fake 验证的"连接生命周期不变量"用例骨架（`bound_address` 解析、重复 Close、关闭后调用失败）
 
 ### Implementation for User Story 1
 
-- [ ] T011 [US1] `modules/rdma/rdma_transport_linux.cpp`：实现 `rdma_transport.h`/`rdma_transport_backend.h` 的 Linux 后端客户端 CM 流程（`rdma_create_event_channel/id`、`rdma_resolve_addr` 等 `ADDR_RESOLVED`、`rdma_resolve_route` 等 `ROUTE_RESOLVED`、`rdma_connect` 等 `ESTABLISHED`，`WaitCm` 带超时/可打断）
-- [ ] T012 [US1] `modules/rdma/rdma_transport_linux.cpp`：实现服务端 CM（`rdma_bind_addr`、`rdma_listen`、事件循环处理 `CONNECT_REQUEST` 建每连接上下文并 `rdma_accept`、`ESTABLISHED`/`DISCONNECTED`/错误事件）、`BoundAddress()`
-- [ ] T013 [US1] `modules/rdma/rdma_transport_linux.cpp`：实现 verbs 资源（`ibv_alloc_pd`/`ibv_create_comp_channel`/`ibv_create_cq`/`rdma_create_qp` RC/接收 MR）、`PostSend`/`PostRecv`/`PollCq`、`NotifyCq`/`WaitForWork`/`Notify`（comp channel fd + 唤醒 fd 的 `poll` 多路复用）、`Teardown` 顺序
-- [ ] T014 [US1] `modules/rdma/rdma_transport.cpp`：实现 unavailable 后端对同一接口的工厂（返回明确 `"RDMA support is disabled (CQUPT_RDMA=OFF)"` 错误；`QueryRdmaBackendInfo()` 语义不变）
-- [ ] T015 [US1] `modules/rdma/rdma_connection.cpp`：`Connect/connected/qp_count/Close` 接后端与 owner 线程；`SubmitFramedRequest`/`SubmitWrite` 默认实现接入首版投递路径；保留 `protected virtual` 钩子与 `OnRpcResponse` public 语义
-- [ ] T016 [US1] `modules/rdma/rdma_server.cpp`：`Start/Stop/bound_address/SubmitFramedResponse` 接 listener 与每连接 owner；保留 `OnRpcRequest` public 语义与单 service 约束
-- [ ] T017 [US1] 验证：`CQUPT_RDMA=ON` 构建链接 `rdma_core`、`rdma_transport_contract_test`（无设备可编译）；`CQUPT_RDMA=OFF` 行为不变；有设备/`rdma_rxe` 时运行 10 个硬件门控用例并记录结果（无设备则标注"待环境验证"）
+- [X] T011 [US1] `modules/rdma/rdma_transport_linux.cpp`：实现 `rdma_transport.h`/`rdma_transport_backend.h` 的 Linux 后端客户端 CM 流程（`rdma_create_event_channel/id`、`rdma_resolve_addr` 等 `ADDR_RESOLVED`、`rdma_resolve_route` 等 `ROUTE_RESOLVED`、`rdma_connect` 等 `ESTABLISHED`，`WaitCm` 带超时/可打断）
+- [X] T012 [US1] `modules/rdma/rdma_transport_linux.cpp`：实现服务端 CM（`rdma_bind_addr`、`rdma_listen`、事件循环处理 `CONNECT_REQUEST` 建每连接上下文并 `rdma_accept`、`ESTABLISHED`/`DISCONNECTED`/错误事件）、`BoundAddress()`
+- [X] T013 [US1] `modules/rdma/rdma_transport_linux.cpp`：实现 verbs 资源（`ibv_alloc_pd`/`ibv_create_comp_channel`/`ibv_create_cq`/`rdma_create_qp` RC/接收 MR）、`PostSend`/`PostRecv`/`PollCq`、`NotifyCq`/`WaitForWork`/`Notify`（comp channel fd + 唤醒 fd 的 `poll` 多路复用）、`Teardown` 顺序
+- [X] T014 [US1] `modules/rdma/rdma_transport.cpp`：实现 unavailable 后端对同一接口的工厂（返回明确 `"RDMA support is disabled (CQUPT_RDMA=OFF)"` 错误；`QueryRdmaBackendInfo()` 语义不变）
+- [X] T015 [US1] `modules/rdma/rdma_connection.cpp`：`Connect/connected/qp_count/Close` 接后端与 owner 线程；`SubmitFramedRequest`/`SubmitWrite` 默认实现接入首版投递路径；保留 `protected virtual` 钩子与 `OnRpcResponse` public 语义
+- [X] T016 [US1] `modules/rdma/rdma_server.cpp`：`Start/Stop/bound_address/SubmitFramedResponse` 接 listener 与每连接 owner；保留 `OnRpcRequest` public 语义与单 service 约束
+- [X] T017 [US1] 验证：`CQUPT_RDMA=ON` 构建链接 `rdma_core`、`rdma_transport_contract_test`（无设备可编译）；`CQUPT_RDMA=OFF` 行为不变；有设备/`rdma_rxe` 时运行 10 个硬件门控用例并记录结果（无设备则标注"待环境验证"）。本轮记录：ON/OFF 构建均通过；无 RDMA 设备，10 个硬件门控用例保持"待环境验证"
 
 **Checkpoint**: T005 真实后端可编译并在设备环境跑通 10 个用例
 

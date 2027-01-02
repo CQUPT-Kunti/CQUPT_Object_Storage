@@ -7,8 +7,12 @@
 #include <utility>
 #include <vector>
 
+#include "rdma/rdma_connection.h"
 #include "rdma/rdma_pipeline.h"
+#include "rdma/rdma_rpc_controller.h"
 #include "rdma/rdma_transport_backend.h"
+
+#include "rdma.pb.h"
 
 namespace
 {
@@ -25,6 +29,17 @@ namespace
     using rdma::detail::SubmitItem;
     using rdma::detail::SubmitKind;
     using rdma::detail::TransportBackend;
+
+    class CountingClosure final : public google::protobuf::Closure
+    {
+    public:
+        void Run() override
+        {
+            ++runs;
+        }
+
+        int runs = 0;
+    };
 
     class FakeTransportBackend : public TransportBackend
     {
@@ -45,7 +60,9 @@ namespace
             {
                 error->clear();
             }
-            bound_address_ = host + ":" + port;
+            const std::string bound_host = host.empty() ? "127.0.0.1" : host;
+            const std::string bound_port = (port.empty() || port == "0") ? "7471" : port;
+            bound_address_ = bound_host + ":" + bound_port;
             return true;
         }
 
@@ -123,6 +140,21 @@ namespace
             notified_ = true;
         }
 
+        void RequestStop() override
+        {
+            stop_requested_ = true;
+        }
+
+        bool Failed() const override
+        {
+            return !failure_reason_.empty();
+        }
+
+        std::string FailureReason() const override
+        {
+            return failure_reason_;
+        }
+
         bool RegisterRegion(void*,
                             std::size_t,
                             RegionAccess,
@@ -171,6 +203,16 @@ namespace
             return notified_;
         }
 
+        bool stop_requested() const
+        {
+            return stop_requested_;
+        }
+
+        bool torn_down() const
+        {
+            return torn_down_;
+        }
+
     private:
         static PostResult MakePostResult(std::size_t count)
         {
@@ -188,7 +230,9 @@ namespace
         std::vector<Completion> completions_;
         bool cq_armed_ = false;
         bool notified_ = false;
+        bool stop_requested_ = false;
         bool torn_down_ = false;
+        std::string failure_reason_;
     };
 
     TEST(RdmaPipelineTransportTest, FakeBackendReportsPostedPrefix)
@@ -246,5 +290,49 @@ namespace
             ASSERT_TRUE(owner.PushSubmit(item));
         }
         EXPECT_FALSE(owner.PushSubmit(std::move(item)));
+    }
+
+    TEST(RdmaPipelineTransportTest, FakeBackendBoundAddressParsesHostAndPort)
+    {
+        FakeTransportBackend backend;
+        std::string error;
+        ASSERT_TRUE(backend.Listen("", "0", &error));
+
+        const std::string address = backend.BoundAddress();
+        const std::size_t separator = address.rfind(':');
+        ASSERT_NE(separator, std::string::npos);
+        EXPECT_FALSE(address.substr(0, separator).empty());
+        EXPECT_FALSE(address.substr(separator + 1).empty());
+    }
+
+    TEST(RdmaPipelineTransportTest, RepeatedCloseIsIdempotentAndCallAfterCloseFails)
+    {
+        rdma::RdmaConnection connection("127.0.0.1", "0");
+        connection.Close();
+        connection.Close();
+        EXPECT_FALSE(connection.connected());
+
+        raft::rdma::RdmaControlService::Stub stub(&connection);
+        rdma::RdmaRpcController controller;
+        raft::rdma::ProbeRequest request;
+        request.set_probe_id(1);
+        raft::rdma::ProbeResponse response;
+        CountingClosure done;
+
+        stub.Probe(&controller, &request, &response, &done);
+
+        EXPECT_EQ(done.runs, 1);
+        EXPECT_TRUE(controller.Failed());
+        EXPECT_EQ(connection.pending_rpc_count(), 0u);
+    }
+
+    TEST(RdmaPipelineTransportTest, OwnerStopReleasesBackend)
+    {
+        auto backend = std::make_unique<FakeTransportBackend>();
+        FakeTransportBackend* raw_backend = backend.get();
+        ConnectionOwner owner(std::move(backend));
+        owner.RequestStop();
+        owner.Run();
+        EXPECT_TRUE(raw_backend->torn_down());
     }
 }

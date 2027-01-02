@@ -1,5 +1,6 @@
 #include "rdma/rdma_server.h"
 
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -9,7 +10,9 @@
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/message.h>
 
+#include "rdma/rdma_pipeline.h"
 #include "rdma/rdma_rpc_controller.h"
+#include "rdma/rdma_transport_backend.h"
 
 namespace rdma
 {
@@ -53,12 +56,19 @@ namespace rdma
         }
     }
 
+    struct RdmaServer::ServerConnection
+    {
+        std::unique_ptr<detail::ConnectionOwner> owner;
+        std::thread owner_thread;
+    };
+
     struct RdmaServer::ServerRpcContext
     {
         std::uint64_t request_id = 0;
         std::unique_ptr<google::protobuf::Message> request;
         std::unique_ptr<google::protobuf::Message> response;
         RdmaRpcController controller;
+        ServerConnection* connection = nullptr;
     };
 
     class RdmaServer::ServiceCompletionClosure final : public google::protobuf::Closure
@@ -93,9 +103,6 @@ namespace rdma
 
     bool RdmaServer::Start(std::string host, std::string service, std::string* error)
     {
-        (void)host;
-        (void)service;
-
         if (service_ == nullptr)
         {
             if (error != nullptr)
@@ -114,22 +121,105 @@ namespace rdma
             return false;
         }
 
+        std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
+        if (listener_ != nullptr)
+        {
+            if (error != nullptr)
+            {
+                *error = "RdmaServer is already started";
+            }
+            return false;
+        }
+
+        std::string backend_error;
+        std::unique_ptr<detail::TransportBackend> listener = detail::CreateTransportBackend(&backend_error);
+        if (listener == nullptr)
+        {
+            if (error != nullptr)
+            {
+                *error = backend_error.empty() ? std::string("RDMA transport is unavailable") : backend_error;
+            }
+            return false;
+        }
+
+        if (!listener->Listen(host, service, &backend_error))
+        {
+            if (error != nullptr)
+            {
+                *error = backend_error.empty() ? std::string("RDMA server listen failed") : backend_error;
+            }
+            listener->Teardown();
+            return false;
+        }
+
+        const std::string address = listener->BoundAddress();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            bound_address_ = address;
+        }
+        listener_ = std::move(listener);
+        accept_thread_ = std::thread([this]()
+                                     { AcceptLoop(); });
+
         if (error != nullptr)
         {
-            *error = "RDMA server listen is not implemented yet (T005 transport interface pending)";
+            error->clear();
         }
-        return false;
+        return true;
     }
 
     void RdmaServer::Stop()
     {
+        std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
+
         {
             std::lock_guard<std::mutex> lock(mutex_);
             stopped_.store(true, std::memory_order_release);
         }
 
-        std::unique_lock<std::mutex> lock(mutex_);
-        idle_cv_.wait(lock, [this] { return in_flight_ == 0; });
+        if (listener_ != nullptr)
+        {
+            listener_->RequestStop();
+        }
+        if (accept_thread_.joinable() && accept_thread_.get_id() != std::this_thread::get_id())
+        {
+            accept_thread_.join();
+        }
+
+        std::vector<std::shared_ptr<ServerConnection>> connections;
+        {
+            std::lock_guard<std::mutex> lock(connections_mutex_);
+            connections.swap(connections_);
+        }
+        for (const auto& connection : connections)
+        {
+            if (connection->owner != nullptr)
+            {
+                connection->owner->RequestStop();
+            }
+        }
+        for (auto& connection : connections)
+        {
+            if (connection->owner_thread.joinable() &&
+                connection->owner_thread.get_id() != std::this_thread::get_id())
+            {
+                connection->owner_thread.join();
+            }
+        }
+
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            idle_cv_.wait(lock, [this]
+                          { return in_flight_ == 0; });
+        }
+
+        connections.clear();
+
+        if (listener_ != nullptr)
+        {
+            listener_->Teardown();
+            listener_.reset();
+        }
     }
 
     std::string RdmaServer::bound_address() const
@@ -153,7 +243,53 @@ namespace rdma
         return in_flight_;
     }
 
+    void RdmaServer::AcceptLoop()
+    {
+        while (!stopped_.load(std::memory_order_acquire))
+        {
+            if (listener_ == nullptr)
+            {
+                break;
+            }
+
+            std::string error;
+            std::unique_ptr<detail::TransportBackend> backend = listener_->Accept(&error);
+            if (backend == nullptr)
+            {
+                if (stopped_.load(std::memory_order_acquire))
+                {
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+
+            auto connection = std::make_shared<ServerConnection>();
+            connection->owner = std::make_unique<detail::ConnectionOwner>(std::move(backend));
+            ServerConnection* raw_connection = connection.get();
+            connection->owner->SetFrameHandler([this, raw_connection](const void* data, std::size_t length)
+                                               { HandleRpcRequest(data, length, raw_connection); });
+
+            {
+                std::lock_guard<std::mutex> lock(connections_mutex_);
+                if (stopped_.load(std::memory_order_acquire))
+                {
+                    connection->owner->RequestStop();
+                    continue;
+                }
+                connections_.push_back(connection);
+            }
+            connection->owner_thread = std::thread([owner = connection->owner.get()]()
+                                                   { owner->Run(); });
+        }
+    }
+
     void RdmaServer::OnRpcRequest(const void* data, std::size_t length)
+    {
+        HandleRpcRequest(data, length, nullptr);
+    }
+
+    void RdmaServer::HandleRpcRequest(const void* data, std::size_t length, ServerConnection* connection)
     {
         if (stopped_.load(std::memory_order_acquire) || service_ == nullptr)
         {
@@ -173,7 +309,7 @@ namespace rdma
         if (payload_length != static_cast<std::uint64_t>(length - kRequestFrameHeaderSize) ||
             payload_length > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
         {
-            SendFailureResponse(request_id, "RdmaServer: malformed RPC request frame");
+            SendFailureResponse(connection, request_id, "RdmaServer: malformed RPC request frame");
             return;
         }
 
@@ -187,24 +323,27 @@ namespace rdma
 
         if (method == nullptr)
         {
-            SendFailureResponse(request_id, "RdmaServer: unknown RPC method index " + std::to_string(method_index));
+            SendFailureResponse(connection,
+                                request_id,
+                                "RdmaServer: unknown RPC method index " + std::to_string(method_index));
             return;
         }
 
         auto context = std::make_shared<ServerRpcContext>();
         context->request_id = request_id;
+        context->connection = connection;
         context->request.reset(service_->GetRequestPrototype(method).New());
         context->response.reset(service_->GetResponsePrototype(method).New());
 
         if (context->request == nullptr || context->response == nullptr)
         {
-            SendFailureResponse(request_id, "RdmaServer: failed to allocate request/response prototypes");
+            SendFailureResponse(connection, request_id, "RdmaServer: failed to allocate request/response prototypes");
             return;
         }
 
         if (!context->request->ParseFromArray(bytes + kRequestFrameHeaderSize, static_cast<int>(payload_length)))
         {
-            SendFailureResponse(request_id, "RdmaServer: failed to parse RPC request");
+            SendFailureResponse(connection, request_id, "RdmaServer: failed to parse RPC request");
             return;
         }
 
@@ -227,9 +366,41 @@ namespace rdma
 
         if (error != nullptr)
         {
-            *error = "RDMA server transport send is not implemented yet (T005 transport interface pending)";
+            *error = "RdmaServer: no active connection for framed response";
         }
         return false;
+    }
+
+    bool RdmaServer::SubmitConnectionResponse(ServerConnection* connection,
+                                              std::string framed_response,
+                                              std::string* error)
+    {
+        if (connection == nullptr || connection->owner == nullptr)
+        {
+            if (error != nullptr)
+            {
+                *error = "RdmaServer: connection is not available";
+            }
+            return false;
+        }
+
+        detail::SubmitItem item;
+        item.kind = detail::SubmitKind::kFrame;
+        item.frame = std::move(framed_response);
+        if (!connection->owner->PushSubmit(std::move(item)))
+        {
+            if (error != nullptr)
+            {
+                *error = "RdmaServer: connection submit failed or queue is full";
+            }
+            return false;
+        }
+
+        if (error != nullptr)
+        {
+            error->clear();
+        }
+        return true;
     }
 
     void RdmaServer::CompleteRequest(std::shared_ptr<ServerRpcContext> context)
@@ -252,7 +423,14 @@ namespace rdma
 
             std::string frame = EncodeResponseFrame(context->request_id, status, payload);
             std::string error;
-            SubmitFramedResponse(std::move(frame), &error);
+            if (context->connection != nullptr)
+            {
+                SubmitConnectionResponse(context->connection, std::move(frame), &error);
+            }
+            else
+            {
+                SubmitFramedResponse(std::move(frame), &error);
+            }
         }
 
         FinishRequest();
@@ -270,7 +448,9 @@ namespace rdma
         idle_cv_.notify_all();
     }
 
-    void RdmaServer::SendFailureResponse(std::uint64_t request_id, const std::string& reason)
+    void RdmaServer::SendFailureResponse(ServerConnection* connection,
+                                         std::uint64_t request_id,
+                                         const std::string& reason)
     {
         if (stopped_.load(std::memory_order_acquire) || transport_failed_.load(std::memory_order_acquire))
         {
@@ -279,6 +459,13 @@ namespace rdma
 
         std::string frame = EncodeResponseFrame(request_id, kRpcStatusFailed, reason);
         std::string error;
-        SubmitFramedResponse(std::move(frame), &error);
+        if (connection != nullptr)
+        {
+            SubmitConnectionResponse(connection, std::move(frame), &error);
+        }
+        else
+        {
+            SubmitFramedResponse(std::move(frame), &error);
+        }
     }
 }
